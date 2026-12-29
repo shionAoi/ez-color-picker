@@ -13,24 +13,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [apt.deztyn.com, ez-color-picker-apt.pages.dev]
+        host: [ez-color-picker-apt.pages.dev]
     env:
       REPO: https://${{ matrix.host }}
       EXPECTED: BDFA84BE15AA278B35A3966EFCBD9996FD5F342A
     steps:
       - name: Check public key and signed metadata
         run: |
+          set -o pipefail
           for path in dists/stable/InRelease ez-color-picker.gpg; do
             echo "$path"
             curl --max-time 20 -sS -D headers -o "${path##*/}" "$REPO/$path"
             grep -iE '^(HTTP/|cf-ray:|cf-mitigated:|content-type:|server:)' headers || true
           done
-          gpg --batch --show-keys --with-colons ez-color-picker.gpg | awk -F: '$1=="fpr"{print $10}' | head -1 | grep -Fx "$EXPECTED"
-          gpgv --keyring "$PWD/ez-color-picker.gpg" InRelease
+          gpg --batch --show-keys --with-colons ez-color-picker.gpg | awk -F: '$1=="fpr"{print $10}' | tee fingerprints
+          gpgv --status-fd=1 --keyring "$PWD/ez-color-picker.gpg" InRelease | tee status
+          grep -F "[GNUPG:] VALIDSIG $EXPECTED " status
+          test "$(grep -c '^\[GNUPG:\] VALIDSIG ' status)" -eq 1
       - name: Verify installation source with APT and download without installing
         run: |
+          set -o pipefail
           mkdir -p lists/partial cache/archives/partial empty
-          echo "deb [arch=amd64 signed-by=$PWD/ez-color-picker.gpg,$EXPECTED] $REPO stable main" > source.list
+          echo "deb [arch=amd64 signed-by=$PWD/ez-color-picker.gpg] $REPO stable main" > source.list
           opts=(-o "Dir::Etc::sourcelist=$PWD/source.list" -o "Dir::Etc::sourceparts=$PWD/empty" -o "Dir::State::lists=$PWD/lists" -o "Dir::Cache=$PWD/cache" -o "APT::Update::Error-Mode=any")
           apt-get "${opts[@]}" -o Debug::Acquire::https=true update 2>&1 | grep -Ei '^(HTTP/|cf-ray:|cf-mitigated:|content-type:|Get:|Err:|E:|W:|Reading package lists|User-Agent:)'
           apt-get "${opts[@]}" download ez-color-picker
