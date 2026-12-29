@@ -155,3 +155,12 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# ez-color-picker build and packaging outputs
+build/
+dist/
+*.deb
+*.AppImage
+*.o
+.blood-cache/
+

@@ -1,0 +1,5 @@
+Package {
+    name: "ez_color_picker"
+    version: "0.1.0"
+    entry: "ez_color_picker.main"
+}

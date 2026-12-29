@@ -1,0 +1,55 @@
+namespace ez_color_picker.history
+
+test "history deduplicates and moves repicked color to front" {
+    let h = History.new()
+    let red = ez_color_picker.color.Rgb { r: 255, g: 0, b: 0 }
+    let green = ez_color_picker.color.Rgb { r: 0, g: 255, b: 0 }
+    let blue = ez_color_picker.color.Rgb { r: 0, g: 0, b: 255 }
+    h.add(red)
+    h.add(green)
+    h.add(blue)
+    assert h.colors.len() == 3
+    assert h.colors[0] == blue
+    assert h.colors[2] == red
+
+    h.add(red)
+    assert h.colors.len() == 3
+    assert h.colors[0] == red
+    assert h.colors[1] == blue
+    assert h.colors[2] == green
+}
+
+test "history caps at 16 entries evicting oldest" {
+    let h = History.new()
+    for i in 0..20u8 {
+        h.add(ez_color_picker.color.Rgb { r: i, g: i, b: i })
+    }
+    assert h.colors.len() == 16
+    assert h.colors[0] == ez_color_picker.color.Rgb { r: 19, g: 19, b: 19 }
+    assert h.colors[15] == ez_color_picker.color.Rgb { r: 4, g: 4, b: 4 }
+}
+
+test "history roundtrips through MemFs and tolerates missing file" {
+    provide { std.sys.MemFs } {
+        let path = "/cfg/ez-color-picker/history.txt"
+        let missing = load_history(path)
+        assert missing.colors.len() == 0
+
+        let h = History.new()
+        h.add(ez_color_picker.color.Rgb { r: 17, g: 34, b: 51 })
+        h.add(ez_color_picker.color.Rgb { r: 30, g: 144, b: 255 })
+        save_history(path, h)?
+
+        let loaded = load_history(path)
+        assert loaded.colors.len() == 2
+        assert loaded.colors[0] == ez_color_picker.color.Rgb { r: 30, g: 144, b: 255 }
+        assert loaded.colors[1] == ez_color_picker.color.Rgb { r: 17, g: 34, b: 51 }
+    }
+}
+
+test "history parse skips blank and malformed lines" {
+    let parsed = History.parse("\n#1E90FF\nnot-a-color\n  #0f8 \n#1E90FF\n")
+    assert parsed.colors.len() == 2
+    assert parsed.colors[0] == ez_color_picker.color.Rgb { r: 30, g: 144, b: 255 }
+    assert parsed.colors[1] == ez_color_picker.color.Rgb { r: 0, g: 255, b: 136 }
+}
