@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=EZ Color Picker
+Comment=Pick colors from your Linux desktop
+Exec=ez-color-picker
+Icon=ez-color-picker
+Terminal=false
+Categories=Graphics;2DGraphics;
+Keywords=color;picker;eyedropper;hex;rgb;hsl;hsv;cmyk;palette;
+StartupNotify=true

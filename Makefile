@@ -1,0 +1,30 @@
+BLOOD ?= $(shell command -v blood 2>/dev/null || echo $(HOME)/.blood/bin/blood)
+APP_NAME := ez-color-picker
+BUILD_DIR := build
+DIST_DIR := dist
+BIN := $(BUILD_DIR)/$(APP_NAME)
+
+.PHONY: all check test build deb appimage package clean
+
+all: build
+
+check:
+	$(BLOOD) check
+
+test:
+	$(BLOOD) test
+
+build:
+	mkdir -p $(BUILD_DIR)
+	$(BLOOD) build ez_color_picker.main -o $(BIN)
+
+deb: build
+	bash packaging/build-deb.sh
+
+appimage: build
+	bash packaging/build-appimage.sh
+
+package: deb appimage
+
+clean:
+	rm -rf $(BUILD_DIR) $(DIST_DIR)
