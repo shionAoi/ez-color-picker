@@ -130,12 +130,8 @@ EOF
 "${GPG_CMD[@]}" --batch --yes --export "${KEY_FP}" > "${REPO_DIR}/${APP_NAME}.gpg"
 "${GPG_CMD[@]}" --batch --yes --armor --export "${KEY_FP}" > "${REPO_DIR}/${APP_NAME}.asc"
 
-# Cloudflare Pages otherwise returns the home page for missing APT paths.
+# Return a real 404 for missing repository files on static hosts.
 printf '%s\n' '<!doctype html><title>404</title>File not found.' > "${REPO_DIR}/404.html"
-cat > "${REPO_DIR}/_headers" <<'HEADERS'
-/dists/*
-  Cache-Control: no-cache, no-transform
-HEADERS
 
 # Minimal landing page for static HTTPS hosting.
 cat > "${REPO_DIR}/index.html" <<EOF
