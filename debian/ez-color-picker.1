@@ -1,0 +1,59 @@
+.TH EZ-COLOR-PICKER 1 "December 2026" "ez-color-picker 0.1.0" "User Commands"
+.SH NAME
+ez-color-picker \- Linux desktop color picker inspired by Windows PowerToys
+.SH SYNOPSIS
+.B ez-color-picker
+[\fIOPTION\fR]
+.SH DESCRIPTION
+.B ez-color-picker
+is a lightweight GTK3 color picker written in Blood. By default it launches a
+non-blocking Floating Pick Bar and an optional top-bar tray indicator so you
+can switch freely between applications, windows, and workspaces before picking
+a color. On Wayland it uses the XDG Desktop Portal (\fBPickColor\fR); its
+fullscreen Magnifier Loupe supports X11 root capture with a Wayland Portal
+\fBScreenshot\fR fallback.
+.SH OPTIONS
+.TP
+.B \-\-editor
+Open the Color Editor directly (with the top-bar tray indicator enabled).
+.TP
+.B \-\-pick\-now
+Trigger desktop color picking immediately, then open the Color Editor. Useful
+for binding to a global desktop keyboard shortcut.
+.TP
+.B \-\-loupe
+Open the zoomed pixel-grid Magnifier Loupe immediately, then edit.
+.TP
+.B \-\-delay \fIN\fR
+Wait \fIN\fR seconds (0\-30) before picking. Also accepts \fB\-\-delay=\fIN\fR.
+.TP
+.B \-\-print
+Pick one color, print \fB#RRGGBB\fR to stdout, save to history, and exit.
+.TP
+.B \-V\fR, \fB\-\-version
+Print version information and exit.
+.TP
+.B \-h\fR, \fB\-\-help
+Show usage help and exit.
+.SH SHORTCUTS
+In the Color Editor window:
+.TP
+.B Ctrl+P \fR/\fB Space
+Open the Floating Pick Bar to switch to any app before picking.
+.TP
+.B Ctrl+L
+Open the Magnifier Loupe overlay.
+.TP
+.B Ctrl+C
+Copy the current HEX value (when the HEX input field is not focused).
+.TP
+.B Esc
+Unfocus the HEX input field or quit.
+.SH FILES
+.TP
+.I ~/.config/ez-color-picker/history.txt
+Stores up to 16 recently picked colors (respects \fBXDG_CONFIG_HOME\fR).
+.SH AUTHOR
+Javier Cornejo <javier.jail.cornejo@gmail.com>
+.SH SEE ALSO
+https://github.com/shionAoi/ez-color-picker

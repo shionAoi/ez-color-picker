@@ -1,0 +1,267 @@
+namespace ez_color_picker.color
+
+@derive(Copy, Eq, Show)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hsl {
+    pub h: u16
+    pub s: u8
+    pub l: u8
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hsv {
+    pub h: u16
+    pub s: u8
+    pub v: u8
+}
+
+@derive(Copy, Eq, Show)
+pub struct Cmyk {
+    pub c: u8
+    pub m: u8
+    pub y: u8
+    pub k: u8
+}
+
+pub fn Rgb.pack(c: Rgb) -> u32 {
+    (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32()
+}
+
+pub fn Rgb.unpack(packed: u32) -> Rgb {
+    Rgb {
+        r: ((packed >> 16) & 0xFFu32).to_u8(),
+        g: ((packed >> 8) & 0xFFu32).to_u8(),
+        b: (packed & 0xFFu32).to_u8(),
+    }
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 {
+        '0' + n
+    } else {
+        'A' + (n - 10)
+    }
+}
+
+priv fn parse_hex_nibble(ch: u8) -> Option<u8> {
+    if ch >= '0' && ch <= '9' {
+        .Some(ch - '0')
+    } else if ch >= 'a' && ch <= 'f' {
+        .Some(10 + (ch - 'a'))
+    } else if ch >= 'A' && ch <= 'F' {
+        .Some(10 + (ch - 'A'))
+    } else {
+        .None
+    }
+}
+
+pub fn Rgb.to_hex(c: Rgb) -> str {
+    let b = std.bytes.Bytes.with_capacity(7)
+    b.push_byte('#')
+    b.push_byte(hex_digit(c.r >> 4))
+    b.push_byte(hex_digit(c.r & 0x0Fu8))
+    b.push_byte(hex_digit(c.g >> 4))
+    b.push_byte(hex_digit(c.g & 0x0Fu8))
+    b.push_byte(hex_digit(c.b >> 4))
+    b.push_byte(hex_digit(c.b & 0x0Fu8))
+    b.to_str() catch { _ => "#000000" }
+}
+
+pub fn Rgb.to_rgb_css(c: Rgb) -> str {
+    "rgb(${c.r}, ${c.g}, ${c.b})"
+}
+
+priv fn round_u8(x: f64) -> u8 {
+    std.f64.clamp(std.f64.round(x), 0.0, 255.0).to_u8()
+}
+
+priv fn round_pct(x: f64) -> u8 {
+    std.f64.clamp(std.f64.round(x), 0.0, 100.0).to_u8()
+}
+
+priv fn round_hue(h_deg: f64) -> u16 {
+    let wrapped = std.f64.rem_euclid(std.f64.round(h_deg), 360.0)
+    wrapped.to_u16()
+}
+
+priv fn hue_deg(r: f64, g: f64, b: f64, max_c: f64, delta: f64) -> f64 {
+    if delta <= 0.000001 {
+        0.0
+    } else if max_c == r {
+        60.0 * std.f64.rem_euclid((g - b) / delta, 6.0)
+    } else if max_c == g {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    }
+}
+
+pub fn Rgb.to_hsl(c: Rgb) -> Hsl {
+    let r = c.r.to_f64() / 255.0
+    let g = c.g.to_f64() / 255.0
+    let b = c.b.to_f64() / 255.0
+    let max_c = std.f64.max(r, std.f64.max(g, b))
+    let min_c = std.f64.min(r, std.f64.min(g, b))
+    let delta = max_c - min_c
+    let l = (max_c + min_c) / 2.0
+    let s = if delta <= 0.000001 {
+        0.0
+    } else {
+        let denom = 1.0 - (if (2.0 * l - 1.0) >= 0.0 { 2.0 * l - 1.0 } else { -(2.0 * l - 1.0) })
+        if denom <= 0.000001 { 0.0 } else { delta / denom }
+    }
+    let h = hue_deg(r, g, b, max_c, delta)
+    Hsl {
+        h: round_hue(h),
+        s: round_pct(s * 100.0),
+        l: round_pct(l * 100.0),
+    }
+}
+
+pub fn Rgb.to_hsl_css(c: Rgb) -> str {
+    let hsl = c.to_hsl()
+    "hsl(${hsl.h}, ${hsl.s}%, ${hsl.l}%)"
+}
+
+pub fn Rgb.to_hsv(c: Rgb) -> Hsv {
+    let r = c.r.to_f64() / 255.0
+    let g = c.g.to_f64() / 255.0
+    let b = c.b.to_f64() / 255.0
+    let max_c = std.f64.max(r, std.f64.max(g, b))
+    let min_c = std.f64.min(r, std.f64.min(g, b))
+    let delta = max_c - min_c
+    let s = if max_c <= 0.000001 { 0.0 } else { delta / max_c }
+    let h = hue_deg(r, g, b, max_c, delta)
+    Hsv {
+        h: round_hue(h),
+        s: round_pct(s * 100.0),
+        v: round_pct(max_c * 100.0),
+    }
+}
+
+pub fn Rgb.to_hsv_css(c: Rgb) -> str {
+    let hsv = c.to_hsv()
+    "hsv(${hsv.h}, ${hsv.s}%, ${hsv.v}%)"
+}
+
+pub fn Rgb.to_cmyk(c: Rgb) -> Cmyk {
+    let r = c.r.to_f64() / 255.0
+    let g = c.g.to_f64() / 255.0
+    let b = c.b.to_f64() / 255.0
+    let max_c = std.f64.max(r, std.f64.max(g, b))
+    if max_c <= 0.000001 {
+        Cmyk { c: 0, m: 0, y: 0, k: 100 }
+    } else {
+        let k = 1.0 - max_c
+        let cyan = (1.0 - r - k) / max_c
+        let magenta = (1.0 - g - k) / max_c
+        let yellow = (1.0 - b - k) / max_c
+        Cmyk {
+            c: round_pct(cyan * 100.0),
+            m: round_pct(magenta * 100.0),
+            y: round_pct(yellow * 100.0),
+            k: round_pct(k * 100.0),
+        }
+    }
+}
+
+pub fn Rgb.to_cmyk_css(c: Rgb) -> str {
+    let cmyk = c.to_cmyk()
+    "cmyk(${cmyk.c}%, ${cmyk.m}%, ${cmyk.y}%, ${cmyk.k}%)"
+}
+
+priv fn push_float_3(mut out: std.bytes.Bytes, channel: u8) {
+    let scaled = std.f64.round((channel.to_f64() / 255.0) * 1000.0).to_u64()
+    let whole = scaled / 1000
+    let frac = scaled % 1000
+    out.push_u64(whole)
+    out.push_byte('.')
+    if frac < 10 {
+        out.push_str("00")
+    } else if frac < 100 {
+        out.push_byte('0')
+    }
+    out.push_u64(frac)
+}
+
+pub fn Rgb.to_float_css(c: Rgb) -> str {
+    let b = std.bytes.Bytes.with_capacity(20)
+    push_float_3(mut b, c.r)
+    b.push_str(", ")
+    push_float_3(mut b, c.g)
+    b.push_str(", ")
+    push_float_3(mut b, c.b)
+    b.to_str() catch { _ => "0.000, 0.000, 0.000" }
+}
+
+priv fn linearize_channel(channel: u8) -> f64 {
+    let v = channel.to_f64() / 255.0
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        std.f64.pow((v + 0.055) / 1.055, 2.4)
+    }
+}
+
+pub fn Rgb.luminance(c: Rgb) -> f64 {
+    0.2126 * linearize_channel(c.r) + 0.7152 * linearize_channel(c.g) + 0.0722 * linearize_channel(c.b)
+}
+
+pub fn Rgb.is_light(c: Rgb) -> bool {
+    c.luminance() > 0.35
+}
+
+priv fn mix_channel(a: u8, b: u8, t: f64) -> u8 {
+    round_u8(a.to_f64() * (1.0 - t) + b.to_f64() * t)
+}
+
+priv fn mix_rgb(a: Rgb, b: Rgb, t: f64) -> Rgb {
+    Rgb {
+        r: mix_channel(a.r, b.r, t),
+        g: mix_channel(a.g, b.g, t),
+        b: mix_channel(a.b, b.b, t),
+    }
+}
+
+pub fn Rgb.shades(c: Rgb) -> Vec<Rgb> {
+    let white = Rgb { r: 255, g: 255, b: 255 }
+    let black = Rgb { r: 0, g: 0, b: 0 }
+    let out = Vec.with_capacity<Rgb>(5)
+    out.push(mix_rgb(c, white, 0.48))
+    out.push(mix_rgb(c, white, 0.24))
+    out.push(c)
+    out.push(mix_rgb(c, black, 0.24))
+    out.push(mix_rgb(c, black, 0.48))
+    out
+}
+
+pub fn parse_hex(raw: str) -> Option<Rgb> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let start: u64 = if trimmed.byte(0) == '#' { 1 } else { 0 }
+    let digits_len = trimmed.len() - start
+    if digits_len == 3 {
+        let .Some(r) = parse_hex_nibble(trimmed.byte(start)) else { return .None }
+        let .Some(g) = parse_hex_nibble(trimmed.byte(start + 1)) else { return .None }
+        let .Some(b) = parse_hex_nibble(trimmed.byte(start + 2)) else { return .None }
+        .Some(Rgb { r: (r << 4) | r, g: (g << 4) | g, b: (b << 4) | b })
+    } else if digits_len == 6 {
+        let .Some(r0) = parse_hex_nibble(trimmed.byte(start)) else { return .None }
+        let .Some(r1) = parse_hex_nibble(trimmed.byte(start + 1)) else { return .None }
+        let .Some(g0) = parse_hex_nibble(trimmed.byte(start + 2)) else { return .None }
+        let .Some(g1) = parse_hex_nibble(trimmed.byte(start + 3)) else { return .None }
+        let .Some(b0) = parse_hex_nibble(trimmed.byte(start + 4)) else { return .None }
+        let .Some(b1) = parse_hex_nibble(trimmed.byte(start + 5)) else { return .None }
+        .Some(Rgb { r: (r0 << 4) | r1, g: (g0 << 4) | g1, b: (b0 << 4) | b1 })
+    } else {
+        .None
+    }
+}

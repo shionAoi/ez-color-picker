@@ -1,0 +1,94 @@
+namespace ez_color_picker
+
+const VERSION: str = "0.1.0"
+const MAX_HISTORY_BUF: u64 = 16
+
+priv fn history_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) {
+        if !xdg.is_empty() {
+            return std.path.join(xdg, "ez-color-picker/history.txt")
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        if !home.is_empty() {
+            return std.path.join(home, ".config/ez-color-picker/history.txt")
+        }
+    }
+    ".ez-color-picker-history.txt"
+}
+
+priv fn write_line_stdout(text: str) needs { std.sys.Stdio } {
+    let line = "${text}\n"
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(line).view_of())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { ez_color_picker.bridge.NativeUi } {
+            let cfg = match ez_color_picker.cli.parse_args(std.os.args()) {
+                .Help => {
+                    let text = ez_color_picker.cli.usage_text(VERSION)
+                    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())
+                    return 0
+                }
+                .Version => {
+                    write_line_stdout("ez-color-picker ${VERSION}")
+                    return 0
+                }
+                .Error(msg) => {
+                    std.sys.Stdio.eprintln("ez-color-picker: ${msg}")
+                    std.sys.Stdio.eprintln("Run 'ez-color-picker --help' for usage.")
+                    return 2
+                }
+                .Run(c) => c
+            }
+
+            let path = history_path()
+            let hist = ez_color_picker.history.load_history(path)
+
+            if cfg.print_only {
+                let picked: u32 = 0
+                let loupe_flag: i32 = if cfg.force_loupe { 1 } else { 0 }
+                let rc = ez_color_picker.bridge.NativeUi.pick_once(loupe_flag, cfg.delay_secs, mut picked)
+                if rc == 0 {
+                    let color = ez_color_picker.color.Rgb.unpack(picked)
+                    hist.add(color)
+                    let _ = try ez_color_picker.history.save_history(path, hist)
+                    write_line_stdout(color.to_hex())
+                    return 0
+                }
+                return 1
+            }
+
+            let init_buf = Vec.with_capacity<u32>(MAX_HISTORY_BUF)
+            for c in hist.colors {
+                if init_buf.len() >= MAX_HISTORY_BUF {
+                    break
+                }
+                init_buf.push(c.pack())
+            }
+
+            let out_buf = Vec.filled<u32>(MAX_HISTORY_BUF, 0)
+            let out_count: u32 = 0
+            let rc = ez_color_picker.bridge.NativeUi.run_ui(
+                cfg.mode.to_i32(),
+                cfg.delay_secs,
+                init_buf.view_of(),
+                mut out_buf.items.slice_mut(0, MAX_HISTORY_BUF),
+                mut out_count,
+            )
+            if rc != 0 {
+                return 1
+            }
+
+            let updated = ez_color_picker.history.History.new()
+            let count_u64 = out_count.to_u64()
+            let n = if count_u64 < MAX_HISTORY_BUF { count_u64 } else { MAX_HISTORY_BUF }
+            for i in 0..n {
+                updated.colors.push(ez_color_picker.color.Rgb.unpack(out_buf[i]))
+            }
+            let _ = try ez_color_picker.history.save_history(path, updated)
+            0
+        }
+    }
+}

@@ -1,0 +1,100 @@
+namespace ez_color_picker.cli
+
+test "default args launch floating bar with zero delay" {
+    let args: Vec<str> = []
+    match parse_args(args) {
+        .Run(cfg) => {
+            assert cfg.mode == .FloatingBar
+            assert cfg.mode.to_i32() == 0
+            assert cfg.delay_secs == 0
+            assert !cfg.print_only
+            assert !cfg.force_loupe
+        }
+        _ => assert false
+    }
+}
+
+test "mode flags map to expected start modes" {
+    let ed_args: Vec<str> = ["--editor"]
+    match parse_args(ed_args) {
+        .Run(cfg) => {
+            assert cfg.mode == .Editor
+            assert cfg.mode.to_i32() == 1
+        }
+        _ => assert false
+    }
+
+    let pick_args: Vec<str> = ["--pick-now"]
+    match parse_args(pick_args) {
+        .Run(cfg) => {
+            assert cfg.mode == .PickNow
+            assert cfg.mode.to_i32() == 2
+        }
+        _ => assert false
+    }
+
+    let loupe_args: Vec<str> = ["--loupe"]
+    match parse_args(loupe_args) {
+        .Run(cfg) => {
+            assert cfg.mode == .LoupeNow
+            assert cfg.mode.to_i32() == 3
+            assert cfg.force_loupe
+        }
+        _ => assert false
+    }
+}
+
+test "delay supports separate and equals syntax" {
+    let a1: Vec<str> = ["--delay", "3"]
+    match parse_args(a1) {
+        .Run(cfg) => assert cfg.delay_secs == 3
+        _ => assert false
+    }
+
+    let a2: Vec<str> = ["--delay=5"]
+    match parse_args(a2) {
+        .Run(cfg) => assert cfg.delay_secs == 5
+        _ => assert false
+    }
+
+    let a3: Vec<str> = ["--print", "--loupe", "--delay", "2"]
+    match parse_args(a3) {
+        .Run(cfg) => {
+            assert cfg.print_only
+            assert cfg.force_loupe
+            assert cfg.delay_secs == 2
+        }
+        _ => assert false
+    }
+}
+
+test "help and version flags return dedicated actions" {
+    let h1: Vec<str> = ["--help"]
+    assert parse_args(h1) is .Help
+    let h2: Vec<str> = ["-h"]
+    assert parse_args(h2) is .Help
+    let v1: Vec<str> = ["--version"]
+    assert parse_args(v1) is .Version
+    let v2: Vec<str> = ["-V"]
+    assert parse_args(v2) is .Version
+}
+
+test "invalid delay and unknown flags return errors" {
+    let missing: Vec<str> = ["--delay"]
+    assert parse_args(missing) is .Error(_)
+
+    let neg: Vec<str> = ["--delay", "-1"]
+    assert parse_args(neg) is .Error(_)
+
+    let huge: Vec<str> = ["--delay", "99"]
+    assert parse_args(huge) is .Error(_)
+
+    let non_num: Vec<str> = ["--delay", "abc"]
+    assert parse_args(non_num) is .Error(_)
+
+    let eq_bad: Vec<str> = ["--delay=45"]
+    assert parse_args(eq_bad) is .Error(_)
+
+    let bogus: Vec<str> = ["--bogus"]
+    assert parse_args(bogus) is .Error(_)
+}

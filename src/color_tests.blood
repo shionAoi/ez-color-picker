@@ -1,0 +1,93 @@
+namespace ez_color_picker.color
+
+test "pack and unpack roundtrip" {
+    let c = Rgb { r: 30, g: 144, b: 255 }
+    let packed = c.pack()
+    assert packed == 0x1E90FFu32
+    let out = Rgb.unpack(packed)
+    assert out == c
+}
+
+test "hex formatting for primaries and endpoints" {
+    assert (Rgb { r: 0, g: 0, b: 0 }).to_hex() == "#000000"
+    assert (Rgb { r: 255, g: 255, b: 255 }).to_hex() == "#FFFFFF"
+    assert (Rgb { r: 255, g: 0, b: 0 }).to_hex() == "#FF0000"
+    assert (Rgb { r: 0, g: 255, b: 0 }).to_hex() == "#00FF00"
+    assert (Rgb { r: 0, g: 0, b: 255 }).to_hex() == "#0000FF"
+    assert (Rgb { r: 30, g: 144, b: 255 }).to_hex() == "#1E90FF"
+}
+
+test "rgb hsl hsv cmyk and float formatting" {
+    let black = Rgb { r: 0, g: 0, b: 0 }
+    assert black.to_rgb_css() == "rgb(0, 0, 0)"
+    assert black.to_hsl_css() == "hsl(0, 0%, 0%)"
+    assert black.to_hsv_css() == "hsv(0, 0%, 0%)"
+    assert black.to_cmyk_css() == "cmyk(0%, 0%, 0%, 100%)"
+    assert black.to_float_css() == "0.000, 0.000, 0.000"
+
+    let white = Rgb { r: 255, g: 255, b: 255 }
+    assert white.to_rgb_css() == "rgb(255, 255, 255)"
+    assert white.to_hsl_css() == "hsl(0, 0%, 100%)"
+    assert white.to_hsv_css() == "hsv(0, 0%, 100%)"
+    assert white.to_cmyk_css() == "cmyk(0%, 0%, 0%, 0%)"
+    assert white.to_float_css() == "1.000, 1.000, 1.000"
+
+    let red = Rgb { r: 255, g: 0, b: 0 }
+    assert red.to_hsl_css() == "hsl(0, 100%, 50%)"
+    assert red.to_hsv_css() == "hsv(0, 100%, 100%)"
+    assert red.to_cmyk_css() == "cmyk(0%, 100%, 100%, 0%)"
+
+    let green = Rgb { r: 0, g: 255, b: 0 }
+    assert green.to_hsl_css() == "hsl(120, 100%, 50%)"
+    assert green.to_hsv_css() == "hsv(120, 100%, 100%)"
+    assert green.to_cmyk_css() == "cmyk(100%, 0%, 100%, 0%)"
+
+    let blue = Rgb { r: 0, g: 0, b: 255 }
+    assert blue.to_hsl_css() == "hsl(240, 100%, 50%)"
+    assert blue.to_hsv_css() == "hsv(240, 100%, 100%)"
+    assert blue.to_cmyk_css() == "cmyk(100%, 100%, 0%, 0%)"
+
+    let dodger = Rgb { r: 30, g: 144, b: 255 }
+    assert dodger.to_rgb_css() == "rgb(30, 144, 255)"
+    assert dodger.to_hsl_css() == "hsl(210, 100%, 56%)"
+    assert dodger.to_hsv_css() == "hsv(210, 88%, 100%)"
+    assert dodger.to_cmyk_css() == "cmyk(88%, 44%, 0%, 0%)"
+    assert dodger.to_float_css() == "0.118, 0.565, 1.000"
+}
+
+test "parse_hex accepts valid formats and rejects invalid ones" {
+    assert parse_hex("#1e90ff") == .Some(Rgb { r: 30, g: 144, b: 255 })
+    assert parse_hex("1E90FF") == .Some(Rgb { r: 30, g: 144, b: 255 })
+    assert parse_hex("  #0f8  ") == .Some(Rgb { r: 0, g: 255, b: 136 })
+    assert parse_hex("abc") == .Some(Rgb { r: 170, g: 187, b: 204 })
+    assert parse_hex("") == .None
+    assert parse_hex("#12") == .None
+    assert parse_hex("#12345") == .None
+    assert parse_hex("#1234567") == .None
+    assert parse_hex("#GGGGGG") == .None
+    assert parse_hex("##112233") == .None
+}
+
+test "is_light contrast threshold" {
+    assert !(Rgb { r: 0, g: 0, b: 0 }).is_light()
+    assert !(Rgb { r: 0, g: 0, b: 255 }).is_light()
+    assert (Rgb { r: 255, g: 255, b: 255 }).is_light()
+    assert (Rgb { r: 255, g: 255, b: 0 }).is_light()
+    assert (Rgb { r: 0, g: 255, b: 0 }).is_light()
+}
+
+test "shades returns five monotonic swatches centered on base" {
+    let base = Rgb { r: 30, g: 144, b: 255 }
+    let s = base.shades()
+    assert s.len() == 5
+    assert s[2] == base
+    let l0 = s[0].luminance()
+    let l1 = s[1].luminance()
+    let l2 = s[2].luminance()
+    let l3 = s[3].luminance()
+    let l4 = s[4].luminance()
+    assert l0 > l1
+    assert l1 > l2
+    assert l2 > l3
+    assert l3 > l4
+}

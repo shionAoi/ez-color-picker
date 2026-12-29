@@ -1,0 +1,64 @@
+namespace ez_color_picker.history
+
+const MAX_HISTORY: u64 = 16
+
+pub struct History {
+    pub colors: Vec<ez_color_picker.color.Rgb>
+}
+
+pub fn History.new() -> History {
+    History { colors: Vec.with_capacity<ez_color_picker.color.Rgb>(MAX_HISTORY) }
+}
+
+pub fn History.add(mut h: History, color: ez_color_picker.color.Rgb) {
+    let next = Vec.with_capacity<ez_color_picker.color.Rgb>(MAX_HISTORY)
+    next.push(color)
+    for existing in h.colors {
+        if next.len() >= MAX_HISTORY {
+            break
+        }
+        if existing != color {
+            next.push(existing)
+        }
+    }
+    h.colors = next
+}
+
+pub fn History.serialize(h: History) -> str {
+    let out = ""
+    for c in h.colors {
+        out.push(c.to_hex())
+        out.push("\n")
+    }
+    out
+}
+
+pub fn History.parse(text: str) -> History {
+    let h = History.new()
+    for line in text.lines() {
+        if h.colors.len() >= MAX_HISTORY {
+            break
+        }
+        if ez_color_picker.color.parse_hex(line) is .Some(c) {
+            if !h.colors.contains(c) {
+                h.colors.push(c)
+            }
+        }
+    }
+    h
+}
+
+pub fn load_history(path: str) -> History needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(raw) = text else { return History.new() }
+    History.parse(raw)
+}
+
+pub fn save_history(path: str, h: History) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.path.parent(path)) is .Ok(dir) {
+        if !dir.is_empty() && dir != "." {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+    }
+    std.sys.write_text(path, h.serialize())?
+}

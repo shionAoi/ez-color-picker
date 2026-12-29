@@ -1,0 +1,108 @@
+namespace ez_color_picker.cli
+
+const MAX_DELAY_SECS: u64 = 30
+
+@derive(Copy, Eq, Show)
+pub enum StartMode {
+    FloatingBar
+    Editor
+    PickNow
+    LoupeNow
+}
+
+pub fn StartMode.to_i32(m: StartMode) -> i32 {
+    match m {
+        .FloatingBar => 0
+        .Editor => 1
+        .PickNow => 2
+        .LoupeNow => 3
+    }
+}
+
+pub struct CliConfig {
+    pub mode: StartMode = .FloatingBar
+    pub delay_secs: i32 = 0
+    pub print_only: bool = false
+    pub force_loupe: bool = false
+}
+
+pub enum CliAction {
+    Help
+    Version
+    Run(CliConfig)
+    Error(str)
+}
+
+priv fn parse_delay_value(raw: str) -> Result<i32, str> {
+    if raw.is_empty() {
+        return .Err("invalid --delay value: expected integer 0..30")
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(raw)
+    let .Some(secs) = parsed else {
+        return .Err("invalid --delay value '${raw}': expected integer 0..30")
+    }
+    if secs > MAX_DELAY_SECS {
+        return .Err("invalid --delay value '${raw}': maximum allowed is ${MAX_DELAY_SECS} seconds")
+    }
+    .Ok(secs.to_u32().to_i32())
+}
+
+pub fn parse_args(args: Vec<str>) -> CliAction {
+    let cfg = CliConfig {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--help" || arg == "-h" {
+            return .Help
+        } else if arg == "--version" || arg == "-V" {
+            return .Version
+        } else if arg == "--editor" {
+            cfg.mode = .Editor
+        } else if arg == "--pick-now" {
+            cfg.mode = .PickNow
+        } else if arg == "--loupe" {
+            cfg.force_loupe = true
+            cfg.mode = .LoupeNow
+        } else if arg == "--print" {
+            cfg.print_only = true
+        } else if arg == "--delay" {
+            if i + 1 >= args.len() {
+                return .Error("missing value for --delay (expected integer 0..30)")
+            }
+            i += 1
+            match parse_delay_value(args[i]) {
+                .Ok(secs) => cfg.delay_secs = secs
+                .Err(msg) => return .Error(msg)
+            }
+        } else if arg.starts_with("--delay=") {
+            let val = arg[8..arg.len()]
+            match parse_delay_value(val) {
+                .Ok(secs) => cfg.delay_secs = secs
+                .Err(msg) => return .Error(msg)
+            }
+        } else {
+            return .Error("unknown option '${arg}'")
+        }
+        i += 1
+    }
+    .Run(cfg)
+}
+
+pub fn usage_text(version: str) -> str {
+    "ez-color-picker ${version}\n"
+        .concat("Pick colors from your Linux desktop (Windows PowerToys style).\n\n")
+        .concat("Usage:\n")
+        .concat("  ez-color-picker              Open Floating Pick Bar + Top-Bar Tray to switch apps freely\n")
+        .concat("  ez-color-picker --editor     Open Color Editor directly (with Top-Bar Tray)\n")
+        .concat("  ez-color-picker --pick-now   Pick immediately (ideal for a desktop shortcut), then edit\n")
+        .concat("  ez-color-picker --loupe      Pick with zoomed pixel Magnifier Loupe, then edit\n")
+        .concat("  ez-color-picker --delay N    Wait N seconds (0-30) before picking\n")
+        .concat("  ez-color-picker --print      Pick one color, print #RRGGBB to stdout, and exit\n")
+        .concat("  ez-color-picker --version    Print version and exit\n")
+        .concat("  ez-color-picker --help       Show this help and exit\n\n")
+        .concat("Shortcuts in Color Editor:\n")
+        .concat("  Ctrl+P / Space   Open Floating Pick Bar (switch to any app, then pick)\n")
+        .concat("  Ctrl+L           Open Magnifier Loupe\n")
+        .concat("  Ctrl+C           Copy HEX\n")
+        .concat("  Esc              Quit\n")
+}
