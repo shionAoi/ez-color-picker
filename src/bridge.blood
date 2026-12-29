@@ -1,9 +1,10 @@
 namespace ez_color_picker.bridge
 
 pub extern service NativeUi {
-    fn pick_once(use_loupe: i32, mut out_rgb: u32) -> i32 = "ezcp_native_pick_once"
+    fn pick_once(use_loupe: i32, delay_secs: i32, mut out_rgb: u32) -> i32 = "ezcp_native_pick_once"
     fn run_ui(
         start_mode: i32,
+        delay_secs: i32,
         initial_history: [u32],
         mut out_history: [u32],
         mut out_count: u32,

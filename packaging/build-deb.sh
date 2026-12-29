@@ -64,6 +64,7 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Depends: libgtk-3-0t64 | libgtk-3-0, libcairo2, libgdk-pixbuf-2.0-0, libglib2.0-0t64 | libglib2.0-0, libx11-6
+Recommends: libayatana-appindicator3-1
 Maintainer: ez-color-picker maintainers <noreply@example.com>
 Description: Linux desktop color picker inspired by Windows PowerToys
  Pick colors from any Linux desktop (Wayland via XDG Desktop Portal or

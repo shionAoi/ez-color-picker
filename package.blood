@@ -48,6 +48,7 @@ Package {
                 "glib-2.0",
                 "X11",
                 "m",
+                "dl",
             ]
             ld_flags: ["-pthread"]
         }

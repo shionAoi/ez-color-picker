@@ -21,9 +21,10 @@ extern "C" {
 #define EZCP_SHADE_COUNT 5u
 
 // Start modes passed from Blood main()
-#define EZCP_MODE_PICK_AND_EDIT 0
-#define EZCP_MODE_EDITOR        1
-#define EZCP_MODE_LOUPE         2
+#define EZCP_MODE_FLOATING_BAR 0
+#define EZCP_MODE_EDITOR       1
+#define EZCP_MODE_PICK_NOW     2
+#define EZCP_MODE_LOUPE_NOW    3
 
 // Exported by Blood (@export in src/bridge.blood)
 uint32_t ezcp_format_color(uint32_t packed_rgb, uint32_t fmt_id, uint8_t *out_ptr, size_t out_len);
@@ -32,9 +33,10 @@ int32_t ezcp_is_light(uint32_t packed_rgb);
 int32_t ezcp_parse_hex(const uint8_t *in_ptr, size_t in_len, uint32_t *out_rgb);
 
 // Implemented in native/ui_bridge.c and called from Blood via extern service NativeUi
-int32_t ezcp_native_pick_once(int32_t use_loupe, uint32_t *out_rgb);
+int32_t ezcp_native_pick_once(int32_t use_loupe, int32_t delay_secs, uint32_t *out_rgb);
 int32_t ezcp_native_run(
     int32_t start_mode,
+    int32_t delay_secs,
     const uint32_t *init_ptr,
     size_t init_len,
     uint32_t *out_ptr,

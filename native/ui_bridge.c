@@ -1,6 +1,7 @@
 #include "ui_bridge.h"
 
 #include <cairo.h>
+#include <dlfcn.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <gdk/gdk.h>
 #include <gdk/gdkkeysyms.h>
@@ -29,6 +30,15 @@ static const char *EZCP_APP_CSS =
     ".ezcp-btn-secondary { background-image: none; background-color: #2E3244; color: #E5E9F0; "
     "  border: 1px solid #3E445A; border-radius: 7px; padding: 6px 11px; font-weight: 500; }\n"
     ".ezcp-btn-secondary:hover { background-color: #3B4056; }\n"
+    ".ezcp-btn-toggle:checked { background-color: #1D4ED8; border-color: #3B82F6; color: #FFFFFF; }\n"
+    ".ezcp-bar-window { background-color: #181A22; color: #ECEFF4; }\n"
+    ".ezcp-bar-inner { background-color: #232632; border: 1px solid #3E445A; border-radius: 12px; "
+    "  padding: 6px 8px; }\n"
+    ".ezcp-bar-status { font-size: 11px; color: #CBD5E1; font-weight: 500; }\n"
+    ".ezcp-bar-dot { border: 1px solid #64748B; border-radius: 6px; }\n"
+    ".ezcp-bar-close { background-image: none; background-color: transparent; color: #9BA3BF; "
+    "  border: none; border-radius: 6px; padding: 2px 7px; font-weight: 700; }\n"
+    ".ezcp-bar-close:hover { background-color: #EF4444; color: #FFFFFF; }\n"
     ".ezcp-toast { background-color: #10B981; color: #062118; border-radius: 999px; "
     "  padding: 3px 10px; font-size: 11px; font-weight: 700; }\n"
     ".ezcp-card { background-color: #252836; border: 1px solid #34384A; border-radius: 10px; padding: 10px; }\n"
@@ -706,7 +716,47 @@ static int pick_color_smart(gboolean force_loupe, uint32_t *out_rgb) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* PowerToys-style Color Editor GTK3 Window                                   */
+/* Optional Top-Bar Tray Indicator via dlopen(libayatana-appindicator3.so.1)  */
+/* -------------------------------------------------------------------------- */
+
+enum {
+    EZCP_AI_CATEGORY_APPLICATION_STATUS = 0,
+    EZCP_AI_STATUS_ACTIVE = 1
+};
+
+typedef void *(*ezcp_ai_new_fn)(const char *id, const char *icon_name, int category);
+typedef void (*ezcp_ai_set_status_fn)(void *self, int status);
+typedef void (*ezcp_ai_set_menu_fn)(void *self, GtkMenu *menu);
+typedef void (*ezcp_ai_set_label_fn)(void *self, const char *label, const char *guide);
+typedef void (*ezcp_ai_set_title_fn)(void *self, const char *title);
+
+typedef struct {
+    void *dl_handle;
+    void *indicator;
+    GtkWidget *menu;
+    GtkWidget *copy_last_item;
+    ezcp_ai_set_label_fn set_label;
+} TrayHandle;
+
+static void *dl_sym_ptr(void *handle, const char *name) {
+    return dlsym(handle, name);
+}
+
+static const char *choose_tray_icon(void) {
+    GtkIconTheme *theme = gtk_icon_theme_get_default();
+    if (theme) {
+        if (gtk_icon_theme_has_icon(theme, "ez-color-picker")) {
+            return "ez-color-picker";
+        }
+        if (gtk_icon_theme_has_icon(theme, "color-select-symbolic")) {
+            return "color-select-symbolic";
+        }
+    }
+    return "applications-graphics";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Application State: Editor + Non-blocking Floating Pick Bar + Tray          */
 /* -------------------------------------------------------------------------- */
 
 typedef struct {
@@ -735,7 +785,75 @@ typedef struct {
     uint32_t history[EZCP_MAX_HISTORY];
     uint32_t history_count;
     uint32_t current_rgb;
+
+    // Floating Pick Bar (non-blocking cross-app picker)
+    GtkWidget *bar_window;
+    GtkWidget *bar_dot;
+    GtkCssProvider *bar_dot_provider;
+    GtkWidget *bar_status_label;
+    GtkWidget *bar_delay_btn;
+    GtkWidget *bar_multi_btn;
+    int delay_secs;
+    gboolean multi_pick;
+    gboolean has_picked_any;
+
+    // Async countdown / pick state
+    gboolean is_picking;
+    gboolean pending_force_loupe;
+    gboolean pending_return_to_bar;
+    int countdown_remaining;
+    guint countdown_timer_id;
+    guint settle_timer_id;
+
+    // Optional system tray indicator
+    TrayHandle tray;
 } EditorState;
+
+static void tray_set_label(EditorState *es, const char *label) {
+    if (es->tray.indicator && es->tray.set_label) {
+        es->tray.set_label(es->tray.indicator, label ? label : "", "99s");
+    }
+}
+
+static void tray_update_last_color(EditorState *es, uint32_t rgb) {
+    if (!es->tray.copy_last_item) return;
+    char hex[16];
+    rgb_hex_css(rgb, hex, sizeof(hex));
+    char label[64];
+    snprintf(label, sizeof(label), "Copy Last (%s)", hex);
+    gtk_menu_item_set_label(GTK_MENU_ITEM(es->tray.copy_last_item), label);
+    gtk_widget_set_sensitive(es->tray.copy_last_item, TRUE);
+}
+
+static void bar_update_dot(EditorState *es, uint32_t rgb) {
+    if (!es->bar_dot_provider) return;
+    char hex[16];
+    rgb_hex_css(rgb, hex, sizeof(hex));
+    char css[128];
+    snprintf(css, sizeof(css), "box { background-color: %s; border-radius: 6px; border: 1px solid #64748B; }", hex);
+    gtk_css_provider_load_from_data(es->bar_dot_provider, css, -1, NULL);
+}
+
+static void bar_update_delay_button(EditorState *es) {
+    if (!es->bar_delay_btn) return;
+    char buf[24];
+    snprintf(buf, sizeof(buf), "Delay: %ds", es->delay_secs);
+    gtk_button_set_label(GTK_BUTTON(es->bar_delay_btn), buf);
+}
+
+static void cancel_pending_pick_timers(EditorState *es) {
+    if (es->countdown_timer_id != 0) {
+        g_source_remove(es->countdown_timer_id);
+        es->countdown_timer_id = 0;
+    }
+    if (es->settle_timer_id != 0) {
+        g_source_remove(es->settle_timer_id);
+        es->settle_timer_id = 0;
+    }
+    es->countdown_remaining = 0;
+    es->is_picking = FALSE;
+    tray_set_label(es, "");
+}
 
 static void editor_push_history(EditorState *es, uint32_t rgb) {
     rgb &= 0xFFFFFFu;
@@ -777,6 +895,34 @@ static void editor_copy_text(EditorState *es, const char *text) {
 }
 
 static void editor_set_color(EditorState *es, uint32_t rgb, gboolean update_entry);
+
+static void show_floating_bar(EditorState *es, const char *status_msg) {
+    if (es->window) {
+        gtk_widget_hide(es->window);
+    }
+    if (status_msg && es->bar_status_label) {
+        gtk_label_set_text(GTK_LABEL(es->bar_status_label), status_msg);
+    }
+    bar_update_dot(es, es->current_rgb);
+    bar_update_delay_button(es);
+    if (es->bar_window) {
+        gtk_widget_show_all(es->bar_window);
+        gtk_window_set_keep_above(GTK_WINDOW(es->bar_window), TRUE);
+        gtk_window_stick(GTK_WINDOW(es->bar_window));
+        gtk_window_present(GTK_WINDOW(es->bar_window));
+    }
+}
+
+static void show_editor_window(EditorState *es) {
+    if (es->bar_window) {
+        gtk_widget_hide(es->bar_window);
+    }
+    if (es->window) {
+        gtk_widget_show_all(es->window);
+        gtk_widget_hide(es->toast_label);
+        gtk_window_present(GTK_WINDOW(es->window));
+    }
+}
 
 static void on_history_chip_clicked(GtkButton *btn, gpointer user_data) {
     EditorState *es = (EditorState *)user_data;
@@ -891,6 +1037,11 @@ static void editor_set_color(EditorState *es, uint32_t rgb, gboolean update_entr
         gtk_entry_set_text(GTK_ENTRY(es->hex_entry), es->fmt_values[EZCP_FMT_HEX]);
     }
     es->updating_controls = FALSE;
+
+    bar_update_dot(es, rgb);
+    if (es->has_picked_any || es->history_count > 0) {
+        tray_update_last_color(es, rgb);
+    }
 }
 
 static void on_shade_clicked(GtkButton *btn, gpointer user_data) {
@@ -898,8 +1049,9 @@ static void on_shade_clicked(GtkButton *btn, gpointer user_data) {
     uint32_t idx = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(btn), "ezcp-shade-idx"));
     if (idx < EZCP_SHADE_COUNT) {
         uint32_t chosen = es->shade_colors[idx];
-        editor_set_color(es, chosen, TRUE);
+        es->has_picked_any = TRUE;
         editor_push_history(es, chosen);
+        editor_set_color(es, chosen, TRUE);
         editor_rebuild_history(es);
         editor_copy_text(es, es->fmt_values[EZCP_FMT_HEX]);
     }
@@ -928,8 +1080,9 @@ static void editor_apply_hex_entry(EditorState *es) {
     if (!text) return;
     uint32_t parsed = 0;
     if (ezcp_parse_hex((const uint8_t *)text, strlen(text), &parsed) != 0) {
-        editor_set_color(es, parsed, TRUE);
+        es->has_picked_any = TRUE;
         editor_push_history(es, parsed);
+        editor_set_color(es, parsed, TRUE);
         editor_rebuild_history(es);
         editor_show_toast(es, "Applied HEX");
     } else {
@@ -947,37 +1100,134 @@ static void on_hex_apply_clicked(GtkButton *btn, gpointer user_data) {
     editor_apply_hex_entry((EditorState *)user_data);
 }
 
-static void editor_trigger_pick(EditorState *es, gboolean force_loupe) {
-    gtk_widget_hide(es->window);
+static gboolean on_execute_pick_after_hide(gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    es->settle_timer_id = 0;
+
+    uint32_t picked = es->current_rgb;
+    int rc = pick_color_smart(es->pending_force_loupe, &picked);
+    es->is_picking = FALSE;
+    tray_set_label(es, "");
+
+    if (rc == 0) {
+        es->has_picked_any = TRUE;
+        editor_push_history(es, picked);
+        editor_set_color(es, picked, TRUE);
+        editor_rebuild_history(es);
+
+        GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+        gtk_clipboard_set_text(cb, es->fmt_values[EZCP_FMT_HEX], -1);
+        gtk_clipboard_store(cb);
+
+        if (es->pending_return_to_bar && es->multi_pick) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "Picked %s (copied)", es->fmt_values[EZCP_FMT_HEX]);
+            show_floating_bar(es, msg);
+        } else {
+            show_editor_window(es);
+            char toast[128];
+            snprintf(toast, sizeof(toast), "Copied %s", es->fmt_values[EZCP_FMT_HEX]);
+            editor_show_toast(es, toast);
+        }
+    } else if (rc == 1) {
+        if (es->pending_return_to_bar) {
+            show_floating_bar(es, "Cancelled. Switch apps, then Pick");
+        } else {
+            show_editor_window(es);
+        }
+    } else {
+        if (es->pending_return_to_bar) {
+            show_floating_bar(es, "Picker unavailable");
+        } else {
+            show_editor_window(es);
+            editor_show_toast(es, "Picker unavailable");
+        }
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void start_hide_and_pick(EditorState *es) {
+    if (es->window) gtk_widget_hide(es->window);
+    if (es->bar_window) gtk_widget_hide(es->bar_window);
     while (gtk_events_pending()) {
         gtk_main_iteration();
     }
+    // Give the compositor 120ms to unmap our windows before capturing/picking.
+    es->settle_timer_id = g_timeout_add(120, on_execute_pick_after_hide, es);
+}
 
-    uint32_t picked = es->current_rgb;
-    int rc = pick_color_smart(force_loupe, &picked);
+static gboolean on_countdown_tick(gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    es->countdown_remaining -= 1;
+    if (es->countdown_remaining <= 0) {
+        es->countdown_timer_id = 0;
+        tray_set_label(es, "");
+        start_hide_and_pick(es);
+        return G_SOURCE_REMOVE;
+    }
+    char tray_buf[16];
+    snprintf(tray_buf, sizeof(tray_buf), "%ds", es->countdown_remaining);
+    tray_set_label(es, tray_buf);
+    if (es->bar_status_label) {
+        char status_buf[64];
+        snprintf(status_buf, sizeof(status_buf), "Switch to target app... picking in %ds", es->countdown_remaining);
+        gtk_label_set_text(GTK_LABEL(es->bar_status_label), status_buf);
+    }
+    return G_SOURCE_CONTINUE;
+}
 
-    gtk_widget_show_all(es->window);
-    gtk_widget_hide(es->toast_label);
-    gtk_window_present(GTK_WINDOW(es->window));
+static void schedule_pick(EditorState *es, gboolean force_loupe, int delay_secs, gboolean return_to_bar) {
+    if (es->is_picking) {
+        // Clicking again during a countdown cancels it cleanly.
+        if (es->countdown_timer_id != 0) {
+            cancel_pending_pick_timers(es);
+            if (es->bar_window && gtk_widget_get_visible(es->bar_window)) {
+                gtk_label_set_text(GTK_LABEL(es->bar_status_label), "Countdown cancelled");
+            }
+        }
+        return;
+    }
+    es->is_picking = TRUE;
+    es->pending_force_loupe = force_loupe;
+    es->pending_return_to_bar = return_to_bar;
 
-    if (rc == 0) {
-        editor_set_color(es, picked, TRUE);
-        editor_push_history(es, picked);
-        editor_rebuild_history(es);
-        editor_copy_text(es, es->fmt_values[EZCP_FMT_HEX]);
-    } else if (rc < 0) {
-        editor_show_toast(es, "Picker unavailable");
+    if (delay_secs > 0) {
+        es->countdown_remaining = delay_secs;
+        char tray_buf[16];
+        snprintf(tray_buf, sizeof(tray_buf), "%ds", delay_secs);
+        tray_set_label(es, tray_buf);
+        if (es->bar_status_label) {
+            char status_buf[64];
+            snprintf(status_buf, sizeof(status_buf), "Switch to target app... picking in %ds", delay_secs);
+            gtk_label_set_text(GTK_LABEL(es->bar_status_label), status_buf);
+        }
+        es->countdown_timer_id = g_timeout_add_seconds(1, on_countdown_tick, es);
+    } else {
+        start_hide_and_pick(es);
     }
 }
 
-static void on_pick_clicked(GtkButton *btn, gpointer user_data) {
+static void on_editor_pick_any_app_clicked(GtkButton *btn, gpointer user_data) {
     (void)btn;
-    editor_trigger_pick((EditorState *)user_data, FALSE);
+    EditorState *es = (EditorState *)user_data;
+    show_floating_bar(es, "Switch to any app, then Pick");
 }
 
-static void on_loupe_clicked(GtkButton *btn, gpointer user_data) {
+static void on_editor_loupe_clicked(GtkButton *btn, gpointer user_data) {
     (void)btn;
-    editor_trigger_pick((EditorState *)user_data, TRUE);
+    EditorState *es = (EditorState *)user_data;
+    schedule_pick(es, TRUE, 0, FALSE);
+}
+
+static void on_editor_pin_toggled(GtkToggleButton *btn, gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    gboolean pinned = gtk_toggle_button_get_active(btn);
+    gtk_window_set_keep_above(GTK_WINDOW(es->window), pinned);
+    if (pinned) {
+        gtk_window_stick(GTK_WINDOW(es->window));
+    } else {
+        gtk_window_unstick(GTK_WINDOW(es->window));
+    }
 }
 
 static gboolean on_editor_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer user_data) {
@@ -988,11 +1238,11 @@ static gboolean on_editor_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer
     gboolean in_entry = (focused == es->hex_entry);
 
     if (ctrl && (ev->keyval == GDK_KEY_p || ev->keyval == GDK_KEY_P)) {
-        editor_trigger_pick(es, FALSE);
+        show_floating_bar(es, "Switch to any app, then Pick");
         return TRUE;
     }
     if (ctrl && (ev->keyval == GDK_KEY_l || ev->keyval == GDK_KEY_L)) {
-        editor_trigger_pick(es, TRUE);
+        schedule_pick(es, TRUE, 0, FALSE);
         return TRUE;
     }
     if (ctrl && (ev->keyval == GDK_KEY_c || ev->keyval == GDK_KEY_C) && !in_entry) {
@@ -1000,7 +1250,7 @@ static gboolean on_editor_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer
         return TRUE;
     }
     if (!in_entry && ev->keyval == GDK_KEY_space) {
-        editor_trigger_pick(es, FALSE);
+        show_floating_bar(es, "Switch to any app, then Pick");
         return TRUE;
     }
     if (ev->keyval == GDK_KEY_Escape) {
@@ -1012,6 +1262,329 @@ static gboolean on_editor_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer
         return TRUE;
     }
     return FALSE;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Floating Pick Bar (non-blocking window to switch freely between apps)      */
+/* -------------------------------------------------------------------------- */
+
+static gboolean on_bar_button_press(GtkWidget *widget, GdkEventButton *ev, gpointer user_data) {
+    (void)user_data;
+    if (ev->type == GDK_BUTTON_PRESS && ev->button == GDK_BUTTON_PRIMARY) {
+        gtk_window_begin_move_drag(
+            GTK_WINDOW(widget),
+            (gint)ev->button,
+            (gint)ev->x_root,
+            (gint)ev->y_root,
+            ev->time
+        );
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_bar_pick_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    EditorState *es = (EditorState *)user_data;
+    schedule_pick(es, FALSE, es->delay_secs, TRUE);
+}
+
+static void on_bar_loupe_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    EditorState *es = (EditorState *)user_data;
+    schedule_pick(es, TRUE, es->delay_secs, TRUE);
+}
+
+static void on_bar_delay_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    EditorState *es = (EditorState *)user_data;
+    if (es->delay_secs == 0) {
+        es->delay_secs = 3;
+    } else if (es->delay_secs == 3) {
+        es->delay_secs = 5;
+    } else {
+        es->delay_secs = 0;
+    }
+    bar_update_delay_button(es);
+}
+
+static void on_bar_multi_toggled(GtkToggleButton *btn, gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    es->multi_pick = gtk_toggle_button_get_active(btn);
+}
+
+static void on_bar_editor_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    EditorState *es = (EditorState *)user_data;
+    if (es->countdown_timer_id != 0) {
+        cancel_pending_pick_timers(es);
+    }
+    show_editor_window(es);
+}
+
+static void on_bar_close_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    (void)user_data;
+    gtk_main_quit();
+}
+
+static gboolean on_bar_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer user_data) {
+    (void)widget;
+    EditorState *es = (EditorState *)user_data;
+    if (ev->keyval == GDK_KEY_Escape) {
+        if (es->countdown_timer_id != 0) {
+            cancel_pending_pick_timers(es);
+            gtk_label_set_text(GTK_LABEL(es->bar_status_label), "Countdown cancelled");
+            return TRUE;
+        }
+        gtk_main_quit();
+        return TRUE;
+    }
+    if (ev->keyval == GDK_KEY_Return || ev->keyval == GDK_KEY_KP_Enter || ev->keyval == GDK_KEY_space) {
+        schedule_pick(es, FALSE, es->delay_secs, TRUE);
+        return TRUE;
+    }
+    if ((ev->state & GDK_CONTROL_MASK) && (ev->keyval == GDK_KEY_l || ev->keyval == GDK_KEY_L)) {
+        schedule_pick(es, TRUE, es->delay_secs, TRUE);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void build_pick_bar_window(EditorState *es) {
+    es->bar_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(es->bar_window), "EZ Color Picker");
+    gtk_window_set_decorated(GTK_WINDOW(es->bar_window), FALSE);
+    gtk_window_set_resizable(GTK_WINDOW(es->bar_window), FALSE);
+    gtk_window_set_keep_above(GTK_WINDOW(es->bar_window), TRUE);
+    gtk_window_set_skip_taskbar_hint(GTK_WINDOW(es->bar_window), FALSE);
+    gtk_window_stick(GTK_WINDOW(es->bar_window));
+    gtk_window_set_position(GTK_WINDOW(es->bar_window), GTK_WIN_POS_CENTER);
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->bar_window), "ezcp-bar-window");
+    gtk_widget_add_events(es->bar_window, GDK_BUTTON_PRESS_MASK);
+
+    g_signal_connect(es->bar_window, "button-press-event", G_CALLBACK(on_bar_button_press), es);
+    g_signal_connect(es->bar_window, "key-press-event", G_CALLBACK(on_bar_key_press), es);
+    g_signal_connect(es->bar_window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+
+    GtkWidget *inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_style_context_add_class(gtk_widget_get_style_context(inner), "ezcp-bar-inner");
+    gtk_container_add(GTK_CONTAINER(es->bar_window), inner);
+
+    // Top row: color dot + status text + close button
+    GtkWidget *top_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+
+    es->bar_dot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_size_request(es->bar_dot, 18, 18);
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->bar_dot), "ezcp-bar-dot");
+    es->bar_dot_provider = gtk_css_provider_new();
+    gtk_style_context_add_provider(
+        gtk_widget_get_style_context(es->bar_dot),
+        GTK_STYLE_PROVIDER(es->bar_dot_provider),
+        GTK_STYLE_PROVIDER_PRIORITY_USER
+    );
+
+    es->bar_status_label = gtk_label_new("Switch to any app, then Pick");
+    gtk_label_set_xalign(GTK_LABEL(es->bar_status_label), 0.0f);
+    gtk_widget_set_hexpand(es->bar_status_label, TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->bar_status_label), "ezcp-bar-status");
+
+    GtkWidget *close_btn = gtk_button_new_with_label("×");
+    gtk_style_context_add_class(gtk_widget_get_style_context(close_btn), "ezcp-bar-close");
+    gtk_widget_set_tooltip_text(close_btn, "Quit (Esc)");
+    g_signal_connect(close_btn, "clicked", G_CALLBACK(on_bar_close_clicked), es);
+
+    gtk_box_pack_start(GTK_BOX(top_row), es->bar_dot, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(top_row), es->bar_status_label, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(top_row), close_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(inner), top_row, FALSE, FALSE, 0);
+
+    // Controls row: Pick Now | Loupe | Delay | Multi | Editor
+    GtkWidget *btn_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+
+    GtkWidget *pick_btn = gtk_button_new_with_label("Pick Now");
+    gtk_style_context_add_class(gtk_widget_get_style_context(pick_btn), "ezcp-btn-primary");
+    gtk_widget_set_tooltip_text(pick_btn, "Pick a color from the screen (Enter / Space)");
+    g_signal_connect(pick_btn, "clicked", G_CALLBACK(on_bar_pick_clicked), es);
+
+    GtkWidget *loupe_btn = gtk_button_new_with_label("Loupe");
+    gtk_style_context_add_class(gtk_widget_get_style_context(loupe_btn), "ezcp-btn-secondary");
+    gtk_widget_set_tooltip_text(loupe_btn, "Pick with zoomed pixel grid (Ctrl+L)");
+    g_signal_connect(loupe_btn, "clicked", G_CALLBACK(on_bar_loupe_clicked), es);
+
+    es->bar_delay_btn = gtk_button_new_with_label("Delay: 0s");
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->bar_delay_btn), "ezcp-btn-secondary");
+    gtk_widget_set_tooltip_text(es->bar_delay_btn, "Cycle countdown delay (0s / 3s / 5s) for switching apps or hover states");
+    g_signal_connect(es->bar_delay_btn, "clicked", G_CALLBACK(on_bar_delay_clicked), es);
+
+    es->bar_multi_btn = gtk_toggle_button_new_with_label("Multi");
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->bar_multi_btn), "ezcp-btn-secondary");
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->bar_multi_btn), "ezcp-btn-toggle");
+    gtk_widget_set_tooltip_text(es->bar_multi_btn, "Keep Floating Pick Bar open after each pick to sample multiple apps");
+    g_signal_connect(es->bar_multi_btn, "toggled", G_CALLBACK(on_bar_multi_toggled), es);
+
+    GtkWidget *editor_btn = gtk_button_new_with_label("Editor");
+    gtk_style_context_add_class(gtk_widget_get_style_context(editor_btn), "ezcp-btn-secondary");
+    gtk_widget_set_tooltip_text(editor_btn, "Open Color Editor");
+    g_signal_connect(editor_btn, "clicked", G_CALLBACK(on_bar_editor_clicked), es);
+
+    gtk_box_pack_start(GTK_BOX(btn_row), pick_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(btn_row), loupe_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(btn_row), es->bar_delay_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(btn_row), es->bar_multi_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(btn_row), editor_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(inner), btn_row, FALSE, FALSE, 0);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Top-Bar System Tray Indicator Callbacks                                    */
+/* -------------------------------------------------------------------------- */
+
+static void on_tray_pick(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    schedule_pick((EditorState *)user_data, FALSE, 0, FALSE);
+}
+
+static void on_tray_loupe(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    schedule_pick((EditorState *)user_data, TRUE, 0, FALSE);
+}
+
+static void on_tray_pick_delay(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    schedule_pick((EditorState *)user_data, FALSE, 3, FALSE);
+}
+
+static void on_tray_show_bar(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    show_floating_bar((EditorState *)user_data, "Switch to any app, then Pick");
+}
+
+static void on_tray_open_editor(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    show_editor_window((EditorState *)user_data);
+}
+
+static void on_tray_copy_last(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    EditorState *es = (EditorState *)user_data;
+    char hex_buf[32];
+    format_via_blood(es->current_rgb, EZCP_FMT_HEX, hex_buf, sizeof(hex_buf));
+    GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    gtk_clipboard_set_text(cb, hex_buf, -1);
+    gtk_clipboard_store(cb);
+    if (es->window && gtk_widget_get_visible(es->window)) {
+        editor_show_toast(es, "Copied last HEX");
+    }
+}
+
+static void on_tray_quit(GtkMenuItem *item, gpointer user_data) {
+    (void)item;
+    (void)user_data;
+    gtk_main_quit();
+}
+
+static void init_tray_indicator(EditorState *es) {
+    const char *candidates[] = {
+        "libayatana-appindicator3.so.1",
+        "libappindicator3.so.1",
+        NULL
+    };
+    void *dl = NULL;
+    for (int i = 0; candidates[i] != NULL; i++) {
+        dl = dlopen(candidates[i], RTLD_LAZY);
+        if (dl) break;
+    }
+    if (!dl) return;
+
+    ezcp_ai_new_fn fn_new = NULL;
+    ezcp_ai_set_status_fn fn_set_status = NULL;
+    ezcp_ai_set_menu_fn fn_set_menu = NULL;
+    ezcp_ai_set_label_fn fn_set_label = NULL;
+    ezcp_ai_set_title_fn fn_set_title = NULL;
+
+    void *p_new = dl_sym_ptr(dl, "app_indicator_new");
+    void *p_status = dl_sym_ptr(dl, "app_indicator_set_status");
+    void *p_menu = dl_sym_ptr(dl, "app_indicator_set_menu");
+    void *p_label = dl_sym_ptr(dl, "app_indicator_set_label");
+    void *p_title = dl_sym_ptr(dl, "app_indicator_set_title");
+
+    memcpy(&fn_new, &p_new, sizeof(fn_new));
+    memcpy(&fn_set_status, &p_status, sizeof(fn_set_status));
+    memcpy(&fn_set_menu, &p_menu, sizeof(fn_set_menu));
+    memcpy(&fn_set_label, &p_label, sizeof(fn_set_label));
+    memcpy(&fn_set_title, &p_title, sizeof(fn_set_title));
+
+    if (!fn_new || !fn_set_status || !fn_set_menu) {
+        dlclose(dl);
+        return;
+    }
+
+    void *ind = fn_new("ez-color-picker", choose_tray_icon(), EZCP_AI_CATEGORY_APPLICATION_STATUS);
+    if (!ind) {
+        dlclose(dl);
+        return;
+    }
+
+    GtkWidget *menu = gtk_menu_new();
+    GtkWidget *item_pick = gtk_menu_item_new_with_label("Pick Color");
+    GtkWidget *item_loupe = gtk_menu_item_new_with_label("Pick with Loupe");
+    GtkWidget *item_delay = gtk_menu_item_new_with_label("Pick in 3 Seconds...");
+    GtkWidget *sep1 = gtk_separator_menu_item_new();
+    GtkWidget *item_bar = gtk_menu_item_new_with_label("Show Floating Pick Bar");
+    GtkWidget *item_editor = gtk_menu_item_new_with_label("Open Color Editor");
+    GtkWidget *item_copy = gtk_menu_item_new_with_label("Copy Last (none)");
+    gtk_widget_set_sensitive(item_copy, FALSE);
+    GtkWidget *sep2 = gtk_separator_menu_item_new();
+    GtkWidget *item_quit = gtk_menu_item_new_with_label("Quit");
+
+    g_signal_connect(item_pick, "activate", G_CALLBACK(on_tray_pick), es);
+    g_signal_connect(item_loupe, "activate", G_CALLBACK(on_tray_loupe), es);
+    g_signal_connect(item_delay, "activate", G_CALLBACK(on_tray_pick_delay), es);
+    g_signal_connect(item_bar, "activate", G_CALLBACK(on_tray_show_bar), es);
+    g_signal_connect(item_editor, "activate", G_CALLBACK(on_tray_open_editor), es);
+    g_signal_connect(item_copy, "activate", G_CALLBACK(on_tray_copy_last), es);
+    g_signal_connect(item_quit, "activate", G_CALLBACK(on_tray_quit), es);
+
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_pick);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_loupe);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_delay);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep1);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_bar);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_editor);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_copy);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep2);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_quit);
+    gtk_widget_show_all(menu);
+
+    if (fn_set_title) {
+        fn_set_title(ind, "EZ Color Picker");
+    }
+    fn_set_menu(ind, GTK_MENU(menu));
+    fn_set_status(ind, EZCP_AI_STATUS_ACTIVE);
+
+    es->tray.dl_handle = dl;
+    es->tray.indicator = ind;
+    es->tray.menu = menu;
+    es->tray.copy_last_item = item_copy;
+    es->tray.set_label = fn_set_label;
+}
+
+static void teardown_tray_indicator(EditorState *es) {
+    if (es->tray.indicator) {
+        g_object_unref(es->tray.indicator);
+        es->tray.indicator = NULL;
+    }
+    if (es->tray.menu) {
+        gtk_widget_destroy(es->tray.menu);
+        es->tray.menu = NULL;
+    }
+    es->tray.copy_last_item = NULL;
+    es->tray.set_label = NULL;
+    if (es->tray.dl_handle) {
+        dlclose(es->tray.dl_handle);
+        es->tray.dl_handle = NULL;
+    }
 }
 
 static GtkWidget *make_slider_row(
@@ -1073,15 +1646,21 @@ static void build_editor_window(EditorState *es) {
     GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_style_context_add_class(gtk_widget_get_style_context(toolbar), "ezcp-toolbar");
 
-    GtkWidget *pick_btn = gtk_button_new_with_label("Pick Color");
+    GtkWidget *pick_btn = gtk_button_new_with_label("Pick (Any App)");
     gtk_style_context_add_class(gtk_widget_get_style_context(pick_btn), "ezcp-btn-primary");
-    gtk_widget_set_tooltip_text(pick_btn, "Pick a desktop color (Ctrl+P / Space)");
-    g_signal_connect(pick_btn, "clicked", G_CALLBACK(on_pick_clicked), es);
+    gtk_widget_set_tooltip_text(pick_btn, "Open Floating Pick Bar to switch to any app before picking (Ctrl+P / Space)");
+    g_signal_connect(pick_btn, "clicked", G_CALLBACK(on_editor_pick_any_app_clicked), es);
 
     GtkWidget *loupe_btn = gtk_button_new_with_label("Loupe");
     gtk_style_context_add_class(gtk_widget_get_style_context(loupe_btn), "ezcp-btn-secondary");
-    gtk_widget_set_tooltip_text(loupe_btn, "Open zoomed pixel magnifier (Ctrl+L)");
-    g_signal_connect(loupe_btn, "clicked", G_CALLBACK(on_loupe_clicked), es);
+    gtk_widget_set_tooltip_text(loupe_btn, "Open zoomed pixel magnifier right now (Ctrl+L)");
+    g_signal_connect(loupe_btn, "clicked", G_CALLBACK(on_editor_loupe_clicked), es);
+
+    GtkWidget *pin_btn = gtk_toggle_button_new_with_label("Pin");
+    gtk_style_context_add_class(gtk_widget_get_style_context(pin_btn), "ezcp-btn-secondary");
+    gtk_style_context_add_class(gtk_widget_get_style_context(pin_btn), "ezcp-btn-toggle");
+    gtk_widget_set_tooltip_text(pin_btn, "Keep Color Editor on top while switching apps");
+    g_signal_connect(pin_btn, "toggled", G_CALLBACK(on_editor_pin_toggled), es);
 
     es->toast_label = gtk_label_new("");
     gtk_style_context_add_class(gtk_widget_get_style_context(es->toast_label), "ezcp-toast");
@@ -1089,6 +1668,7 @@ static void build_editor_window(EditorState *es) {
 
     gtk_box_pack_start(GTK_BOX(toolbar), pick_btn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(toolbar), loupe_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), pin_btn, FALSE, FALSE, 0);
     gtk_box_pack_end(GTK_BOX(toolbar), es->toast_label, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(root), toolbar, FALSE, FALSE, 0);
 
@@ -1235,8 +1815,12 @@ static void build_editor_window(EditorState *es) {
 /* Public C Entry Points called by Blood                                      */
 /* -------------------------------------------------------------------------- */
 
-int32_t ezcp_native_pick_once(int32_t use_loupe, uint32_t *out_rgb) {
+int32_t ezcp_native_pick_once(int32_t use_loupe, int32_t delay_secs, uint32_t *out_rgb) {
     if (!out_rgb) return -1;
+    if (delay_secs > 0) {
+        if (delay_secs > 30) delay_secs = 30;
+        g_usleep((gulong)delay_secs * G_USEC_PER_SEC);
+    }
     int argc = 0;
     char **argv = NULL;
     if (!gtk_init_check(&argc, &argv)) {
@@ -1251,6 +1835,7 @@ int32_t ezcp_native_pick_once(int32_t use_loupe, uint32_t *out_rgb) {
 
 int32_t ezcp_native_run(
     int32_t start_mode,
+    int32_t delay_secs,
     const uint32_t *init_ptr,
     size_t init_len,
     uint32_t *out_ptr,
@@ -1267,6 +1852,7 @@ int32_t ezcp_native_run(
     EditorState es;
     memset(&es, 0, sizeof(es));
     es.current_rgb = EZCP_DEFAULT_COLOR;
+    es.delay_secs = (delay_secs >= 0 && delay_secs <= 30) ? delay_secs : 0;
 
     if (init_ptr && init_len > 0) {
         size_t copy_n = init_len < EZCP_MAX_HISTORY ? init_len : EZCP_MAX_HISTORY;
@@ -1277,40 +1863,39 @@ int32_t ezcp_native_run(
         es.current_rgb = es.history[0];
     }
 
-    gboolean picked_on_start = FALSE;
-    if (start_mode == EZCP_MODE_PICK_AND_EDIT || start_mode == EZCP_MODE_LOUPE) {
-        uint32_t picked = es.current_rgb;
-        int rc = pick_color_smart(start_mode == EZCP_MODE_LOUPE, &picked);
-        if (rc == 0) {
-            es.current_rgb = picked;
-            editor_push_history(&es, picked);
-            picked_on_start = TRUE;
-        } else if (rc == 1) {
-            // User cancelled initial pick: exit cleanly like Windows PowerToys Color Picker.
-            if (out_ptr && out_count) {
-                size_t n = es.history_count < out_len ? es.history_count : out_len;
-                for (size_t i = 0; i < n; i++) out_ptr[i] = es.history[i];
-                *out_count = (uint32_t)n;
-            }
-            return 0;
-        }
-    }
-
     build_editor_window(&es);
+    build_pick_bar_window(&es);
+    init_tray_indicator(&es);
     editor_set_color(&es, es.current_rgb, TRUE);
     editor_rebuild_history(&es);
 
-    gtk_widget_show_all(es.window);
-    gtk_widget_hide(es.toast_label);
-    if (picked_on_start) {
-        editor_copy_text(&es, es.fmt_values[EZCP_FMT_HEX]);
+    if (start_mode == EZCP_MODE_FLOATING_BAR) {
+        show_floating_bar(&es, "Switch to any app, then Pick");
+    } else if (start_mode == EZCP_MODE_EDITOR) {
+        show_editor_window(&es);
+    } else if (start_mode == EZCP_MODE_PICK_NOW || start_mode == EZCP_MODE_LOUPE_NOW) {
+        gboolean force_loupe = (start_mode == EZCP_MODE_LOUPE_NOW);
+        if (es.delay_secs > 0) {
+            show_floating_bar(&es, "Switch to target app...");
+            schedule_pick(&es, force_loupe, es.delay_secs, FALSE);
+        } else {
+            schedule_pick(&es, force_loupe, 0, FALSE);
+        }
+    } else {
+        show_floating_bar(&es, "Switch to any app, then Pick");
     }
 
     gtk_main();
 
+    cancel_pending_pick_timers(&es);
     if (es.toast_timer_id != 0) {
         g_source_remove(es.toast_timer_id);
         es.toast_timer_id = 0;
+    }
+    teardown_tray_indicator(&es);
+    if (es.bar_dot_provider) {
+        g_object_unref(es.bar_dot_provider);
+        es.bar_dot_provider = NULL;
     }
     for (uint32_t i = 0; i < EZCP_SHADE_COUNT; i++) {
         if (es.shade_providers[i]) {
