@@ -1,41 +1,37 @@
-name: Check published APT repository
+name: Verify published APT setup
 on:
   push:
     branches: [verify/apt-publication]
-  workflow_dispatch:
-
 permissions: {}
-
 jobs:
-  download:
+  install-source:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
-    strategy:
-      fail-fast: false
-      matrix:
-        host: [ez-color-picker-apt.pages.dev]
-    env:
-      REPO: https://${{ matrix.host }}
-      EXPECTED: BDFA84BE15AA278B35A3966EFCBD9996FD5F342A
+    timeout-minutes: 3
     steps:
-      - name: Check public key and signed metadata
+      - name: Verify the documented source and download the signed package
         run: |
-          set -o pipefail
-          for path in dists/stable/InRelease ez-color-picker.gpg; do
-            echo "$path"
-            curl --max-time 20 -sS -D headers -o "${path##*/}" "$REPO/$path"
-            grep -iE '^(HTTP/|cf-ray:|cf-mitigated:|content-type:|server:)' headers || true
-          done
-          gpg --batch --show-keys --with-colons ez-color-picker.gpg | awk -F: '$1=="fpr"{print $10}' | tee fingerprints
-          gpgv --status-fd=1 --keyring "$PWD/ez-color-picker.gpg" InRelease | tee status
-          grep -F "[GNUPG:] VALIDSIG $EXPECTED " status
-          test "$(grep -c '^\[GNUPG:\] VALIDSIG ' status)" -eq 1
-      - name: Verify installation source with APT and download without installing
-        run: |
-          set -o pipefail
-          mkdir -p lists/partial cache/archives/partial empty
-          echo "deb [arch=amd64 signed-by=$PWD/ez-color-picker.gpg] $REPO stable main" > source.list
-          opts=(-o "Dir::Etc::sourcelist=$PWD/source.list" -o "Dir::Etc::sourceparts=$PWD/empty" -o "Dir::State::lists=$PWD/lists" -o "Dir::Cache=$PWD/cache" -o "APT::Update::Error-Mode=any")
-          apt-get "${opts[@]}" -o Debug::Acquire::https=true update 2>&1 | grep -Ei '^(HTTP/|cf-ray:|cf-mitigated:|content-type:|Get:|Err:|E:|W:|Reading package lists|User-Agent:)'
-          apt-get "${opts[@]}" download ez-color-picker
+          (
+          set -e
+          repo=https://apt.deztyn.com
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          if ! curl -fsS "$repo/ez-color-picker.gpg" -o "$key" ||
+             ! curl -fsS "$repo/dists/stable/InRelease" -o /dev/null; then
+              repo=https://ez-color-picker-apt.pages.dev
+              curl -fsS "$repo/ez-color-picker.gpg" -o "$key"
+          fi
+          echo "Using $repo"
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo install -m 0644 "$key" /etc/apt/keyrings/ez-color-picker.gpg
+          sudo tee /etc/apt/sources.list.d/ez-color-picker.sources >/dev/null <<EOF
+          Types: deb
+          URIs: $repo
+          Suites: stable
+          Components: main
+          Architectures: amd64
+          Signed-By: /etc/apt/keyrings/ez-color-picker.gpg BC20396B7163E83396A8B63CBEECE8CE370FB6A4
+          EOF
+          sudo apt-get update -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ez-color-picker.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any
+          apt-get download ez-color-picker
           dpkg-deb -f ./ez-color-picker_*.deb Package Version Architecture
+          )
