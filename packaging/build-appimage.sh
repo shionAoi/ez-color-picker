@@ -36,16 +36,17 @@ mkdir -p \
     "${APPDIR}/usr/share/icons/hicolor/scalable/apps" \
     "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
 
+ICON_SVG="${ROOT_DIR}/assets/prism-picker.svg"
 install -m 0755 "${BIN_PATH}" "${APPDIR}/usr/bin/${APP_NAME}"
 install -m 0644 "${ROOT_DIR}/assets/${APP_NAME}.desktop" "${APPDIR}/${APP_NAME}.desktop"
 install -m 0644 "${ROOT_DIR}/assets/${APP_NAME}.desktop" "${APPDIR}/usr/share/applications/${APP_NAME}.desktop"
-install -m 0644 "${ROOT_DIR}/assets/${APP_NAME}.svg" "${APPDIR}/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg"
+install -m 0644 "${ICON_SVG}" "${APPDIR}/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg"
 
 PNG_OUT="${APPDIR}/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png"
 if command -v rsvg-convert >/dev/null 2>&1; then
-    rsvg-convert -w 256 -h 256 "${ROOT_DIR}/assets/${APP_NAME}.svg" -o "${PNG_OUT}"
+    rsvg-convert -w 256 -h 256 "${ICON_SVG}" -o "${PNG_OUT}"
 elif python3 -c "import gi; gi.require_version('GdkPixbuf', '2.0'); from gi.repository import GdkPixbuf" >/dev/null 2>&1; then
-    python3 - "${ROOT_DIR}/assets/${APP_NAME}.svg" "${PNG_OUT}" <<'PY'
+    python3 - "${ICON_SVG}" "${PNG_OUT}" <<'PY'
 import sys
 import gi
 gi.require_version("GdkPixbuf", "2.0")
@@ -55,7 +56,7 @@ pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(sys.argv[1], 256, 256, True)
 pix.savev(sys.argv[2], "png", [], [])
 PY
 elif command -v convert >/dev/null 2>&1; then
-    convert -background none -resize 256x256 "${ROOT_DIR}/assets/${APP_NAME}.svg" "${PNG_OUT}"
+    convert -background none -resize 256x256 "${ICON_SVG}" "${PNG_OUT}"
 else
     echo "error: no SVG-to-PNG converter found (install librsvg2-bin or python3-gi)" >&2
     exit 1
@@ -68,6 +69,7 @@ cat > "${APPDIR}/AppRun" <<'EOF'
 SELF="$(readlink -f "$0")"
 HERE="${SELF%/*}"
 export PATH="${HERE}/usr/bin:${PATH}"
+export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 exec "${HERE}/usr/bin/ez-color-picker" "$@"
 EOF
 chmod 0755 "${APPDIR}/AppRun"

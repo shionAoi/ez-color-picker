@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>EZ Color Picker</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#262B3D"/>
+      <stop offset="100%" stop-color="#141722"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#4FA3FF"/>
+      <stop offset="100%" stop-color="#1549EC"/>
+    </linearGradient>
+    <linearGradient id="g0" gradientUnits="userSpaceOnUse" x1="128" y1="41" x2="171.5" y2="52.656"><stop stop-color="#6281ff"/><stop offset="1" stop-color="#9755e3"/></linearGradient>
+    <linearGradient id="g1" gradientUnits="userSpaceOnUse" x1="171.5" y1="52.656" x2="203.344" y2="84.5"><stop stop-color="#9755e3"/><stop offset="1" stop-color="#e45299"/></linearGradient>
+    <linearGradient id="g2" gradientUnits="userSpaceOnUse" x1="203.344" y1="84.5" x2="215" y2="128"><stop stop-color="#e45299"/><stop offset="1" stop-color="#ff6472"/></linearGradient>
+    <linearGradient id="g3" gradientUnits="userSpaceOnUse" x1="215" y1="128" x2="203.344" y2="171.5"><stop stop-color="#ff6472"/><stop offset="1" stop-color="#ff9650"/></linearGradient>
+    <linearGradient id="g4" gradientUnits="userSpaceOnUse" x1="203.344" y1="171.5" x2="171.5" y2="203.344"><stop stop-color="#ff9650"/><stop offset="1" stop-color="#ff7164"/></linearGradient>
+    <linearGradient id="g5" gradientUnits="userSpaceOnUse" x1="171.5" y1="203.344" x2="128" y2="215"><stop stop-color="#ff7164"/><stop offset="1" stop-color="#f14f8b"/></linearGradient>
+    <linearGradient id="g6" gradientUnits="userSpaceOnUse" x1="128" y1="215" x2="84.5" y2="203.344"><stop stop-color="#f14f8b"/><stop offset="1" stop-color="#ba55c6"/></linearGradient>
+    <linearGradient id="g7" gradientUnits="userSpaceOnUse" x1="84.5" y1="203.344" x2="52.656" y2="171.5"><stop stop-color="#ba55c6"/><stop offset="1" stop-color="#8058ee"/></linearGradient>
+    <linearGradient id="g8" gradientUnits="userSpaceOnUse" x1="52.656" y1="171.5" x2="41" y2="128"><stop stop-color="#8058ee"/><stop offset="1" stop-color="#507cfa"/></linearGradient>
+    <linearGradient id="g9" gradientUnits="userSpaceOnUse" x1="41" y1="128" x2="52.656" y2="84.5"><stop stop-color="#507cfa"/><stop offset="1" stop-color="#429ffb"/></linearGradient>
+    <linearGradient id="g10" gradientUnits="userSpaceOnUse" x1="52.656" y1="84.5" x2="84.5" y2="52.656"><stop stop-color="#429ffb"/><stop offset="1" stop-color="#4caaff"/></linearGradient>
+    <linearGradient id="g11" gradientUnits="userSpaceOnUse" x1="84.5" y1="52.656" x2="128" y2="41"><stop stop-color="#4caaff"/><stop offset="1" stop-color="#6281ff"/></linearGradient>
+    <filter id="drop" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="5" result="blur"/>
+      <feOffset in="blur" dx="0" dy="5" result="offset"/>
+      <feColorMatrix in="offset" type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.45 0" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="2" y="2" width="252" height="252" rx="56" fill="url(#tile)" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+  <g stroke-width="19" fill="none">
+    <path stroke="url(#g0)" d="M127.59,41.001 A87 87 0 0 1 171.855,52.862"/>
+    <path stroke="url(#g1)" d="M171.144,52.452 A87 87 0 0 1 203.548,84.856"/>
+    <path stroke="url(#g2)" d="M203.138,84.145 A87 87 0 0 1 214.999,128.41"/>
+    <path stroke="url(#g3)" d="M214.999,127.59 A87 87 0 0 1 203.138,171.855"/>
+    <path stroke="url(#g4)" d="M203.548,171.144 A87 87 0 0 1 171.144,203.548"/>
+    <path stroke="url(#g5)" d="M171.855,203.138 A87 87 0 0 1 127.59,214.999"/>
+    <path stroke="url(#g6)" d="M128.41,214.999 A87 87 0 0 1 84.145,203.138"/>
+    <path stroke="url(#g7)" d="M84.856,203.548 A87 87 0 0 1 52.452,171.144"/>
+    <path stroke="url(#g8)" d="M52.862,171.855 A87 87 0 0 1 41.001,127.59"/>
+    <path stroke="url(#g9)" d="M41.001,128.41 A87 87 0 0 1 52.862,84.145"/>
+    <path stroke="url(#g10)" d="M52.452,84.856 A87 87 0 0 1 84.856,52.452"/>
+    <path stroke="url(#g11)" d="M84.145,52.862 A87 87 0 0 1 128.41,41.001"/>
+  </g>
+  <g transform="translate(128 128) rotate(45)" filter="url(#drop)">
+    <path fill="#fafbff" d="M-18-40V-59a18 18 0 0 1 36 0v19Z"/>
+    <path fill="#e7edf9" d="M-18-40H18V48L0 71-18 48Z"/>
+    <path fill="url(#ink)" d="M-18-16H18V44Q18 51 11 51H-11Q-18 51-18 44Z"/>
+    <path fill="#FFFFFF" fill-opacity="0.18" d="M-18-16H-6V50Q-18 50-18 44Z"/>
+    <rect x="-29" y="-47" width="58" height="13" rx="6.5" fill="#cbd4e5"/>
+    <g stroke="#FFFFFF" stroke-width="5" stroke-linecap="round">
+      <line x1="-10" y1="6" x2="10" y2="6"/>
+      <line x1="-10" y1="20" x2="4" y2="20"/>
+      <line x1="-10" y1="34" x2="10" y2="34"/>
+    </g>
+  </g>
+</svg>

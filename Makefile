@@ -4,7 +4,7 @@ BUILD_DIR := build
 DIST_DIR := dist
 BIN := $(BUILD_DIR)/$(APP_NAME)
 
-.PHONY: all check test build deb appimage package clean
+.PHONY: all check test build screenshots deb appimage package clean
 
 all: build
 
@@ -17,6 +17,10 @@ test:
 build:
 	mkdir -p $(BUILD_DIR)
 	$(BLOOD) build ez_color_picker.main -o $(BIN)
+
+screenshots: build
+	mkdir -p docs/screenshots
+	EZCP_CAPTURE_DIR=docs/screenshots ./$(BIN) --editor
 
 deb: build
 	bash packaging/build-deb.sh

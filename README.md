@@ -1,23 +1,36 @@
-# ez-color-picker
+<div align="center">
+  <img src="assets/prism-picker.svg" width="112" height="112" alt="EZ Color Picker">
+  <h1>ez-color-picker</h1>
+  <p>A lightweight Linux desktop color picker inspired by <strong>Windows PowerToys Color Picker</strong>, written in the <strong>Blood</strong> programming language with a native GTK3 UI, Wayland XDG Desktop Portal integration, a non-blocking Floating Pick Bar, a top-bar tray indicator, and a zoomed pixel-grid Magnifier Loupe.</p>
+</div>
 
-A lightweight Linux desktop color picker inspired by **Windows PowerToys Color Picker**, written in the **Blood** programming language with a native GTK3 UI, Wayland XDG Desktop Portal integration, a non-blocking Floating Pick Bar, a GNOME/Ubuntu top-bar tray indicator, and an interactive zoomed pixel-grid Magnifier Loupe.
+## How It Works
+
+### 1. Switch freely across apps with the Floating Pick Bar
+Launch `ez-color-picker` to open the compact, draggable Floating Pick Bar (plus the optional GNOME/Ubuntu top-bar tray icon). It never grabs focus, so you can `Alt+Tab`, click the dock, switch workspaces, or open menus in any window before clicking **Pick Now** or **Loupe**. Toggle **Delay** (`0s` / `3s` / `5s`) to capture hover states, or **Multi** to pick colors across multiple apps in a row.
+
+<p align="center">
+  <img src="docs/screenshots/floating-pick-bar.png" width="460" alt="EZ Color Picker Floating Pick Bar">
+</p>
+
+### 2. Inspect exact pixels with the Magnifier Loupe
+Use **Loupe** (`--loupe` or `Ctrl+L`) for a fullscreen pixel-grid overlay. Scroll to zoom between `7×7` and `21×21`, nudge 1px with the arrow keys, and read live **HEX** and **RGB** values formatted by Blood before clicking to pick.
+
+<p align="center">
+  <img src="docs/screenshots/magnifier-loupe.png" width="680" alt="EZ Color Picker Magnifier Loupe">
+</p>
+
+### 3. Copy any format, explore shades, and fine-tune in the Color Editor
+After picking, the Color Editor displays a 5-shade strip (2 lighter tints, active center swatch with automatic contrast, 2 darker shades), one-click copy rows for **HEX**, **RGB**, **HSL**, **HSV**, **CMYK**, and **Float**, live HEX input and R/G/B sliders, a **Pin** always-on-top toggle, and a persistent recent-colors strip (`~/.config/ez-color-picker/history.txt`).
+
+<p align="center">
+  <img src="docs/screenshots/color-editor.png" width="380" alt="EZ Color Picker Color Editor">
+</p>
 
 ## Features
 
-- **Switch freely between apps while picking**
-  - **Floating Pick Bar** (default on launch): compact, draggable, always-on-top pill window that never grabs focus. Freely `Alt+Tab`, click the dock, switch workspaces, or open menus in any app, then click **Pick Now** or **Loupe**.
-  - **Countdown delay (`0s` / `3s` / `5s` or `--delay N`)**: switch windows or hover over dynamic tooltips/menus before the picker activates. Countdown shows in both the Floating Pick Bar and the top-bar tray label.
-  - **Multi-pick mode (`Multi`)**: stay on the Floating Pick Bar after each pick to sample colors across multiple apps in a row; every pick auto-copies HEX and saves to history.
-  - **Top-Bar System Tray Indicator** (optional via `libayatana-appindicator3-1`, loaded with `dlopen`): stays accessible from any app, workspace, or fullscreen window with `Pick Color`, `Pick with Loupe`, `Pick in 3 Seconds...`, `Show Floating Pick Bar`, `Open Color Editor`, `Copy Last (#RRGGBB)`, and `Quit`.
-- **Native desktop color picking**
-  - **Wayland**: uses `org.freedesktop.portal.Screenshot.PickColor` natively (works across monitors and GNOME/KDE compositors).
-  - **Magnifier Loupe (`--loupe`)**: fullscreen pixel-grid magnifier overlay with scroll-wheel zoom (7x7 to 21x21), arrow-key 1px nudging, contrasting center reticle, and live HEX/RGB HUD. Uses instant X11 root capture on X11 and Portal `Screenshot` fallback on Wayland.
-- **PowerToys-style Color Editor (GTK3)**
-  - 5-shade interactive swatch strip (2 lighter tints, active center color with automatic contrast, 2 darker shades).
-  - One-click copy rows for **HEX**, **RGB**, **HSL**, **HSV**, **CMYK**, and **Float**, with clipboard toast feedback.
-  - **Pin** toggle to keep the editor on top while switching apps, plus **Pick (Any App)** to jump back to the Floating Pick Bar.
-  - Live fine-tuning via HEX input and R/G/B sliders.
-  - Persistent recent colors palette (up to 16 deduplicated colors stored in `~/.config/ez-color-picker/history.txt`).
+- **Cross-app picking**: non-blocking Floating Pick Bar, optional `libayatana-appindicator3-1` top-bar tray menu (`Pick Color`, `Pick with Loupe`, `Pick in 3 Seconds...`, `Show Floating Pick Bar`, `Open Color Editor`, `Copy Last (#RRGGBB)`, `Quit`), countdown delay (`0s`–`30s`), and continuous **Multi** mode.
+- **Native Wayland & X11 capture**: uses `org.freedesktop.portal.Screenshot.PickColor` natively on Wayland and instant X11 root capture (with Wayland Portal `Screenshot` fallback) for the Magnifier Loupe.
 - **Core logic in Blood**: color conversions, hex parsing, WCAG luminance contrast, shade generation, CLI parsing, history persistence (tested with `std.sys.MemFs`), and FFI bridge callbacks are written and unit-tested in Blood.
 
 ## CLI Usage
@@ -75,13 +88,14 @@ chmod +x ./dist/ez-color-picker-0.1.0-x86_64.AppImage
 ### Commands
 
 ```sh
-make check     # Type- and effect-check Blood code
-make test      # Run Blood unit tests
-make build     # Compile build/ez-color-picker
-make deb       # Build dist/ez-color-picker_0.1.0_amd64.deb
-make appimage  # Build dist/ez-color-picker-0.1.0-x86_64.AppImage
-make package   # Build both .deb and .AppImage
-make clean     # Remove build/ and dist/
+make check        # Type- and effect-check Blood code
+make test         # Run Blood unit tests
+make build        # Compile build/ez-color-picker
+make screenshots  # Regenerate docs/screenshots/*.png at 2x scale
+make deb          # Build dist/ez-color-picker_0.1.0_amd64.deb
+make appimage     # Build dist/ez-color-picker-0.1.0-x86_64.AppImage
+make package      # Build both .deb and .AppImage
+make clean        # Remove build/ and dist/
 ```
 
 ## License

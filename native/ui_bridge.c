@@ -23,6 +23,7 @@ static const char *EZCP_FORMAT_LABELS[EZCP_FMT_COUNT] = {
 
 static const char *EZCP_APP_CSS =
     "window.ezcp-window { background-color: #1C1E26; color: #ECEFF4; }\n"
+    ".ezcp-root { background-color: #1C1E26; color: #ECEFF4; }\n"
     ".ezcp-toolbar { background-color: #232632; border-bottom: 1px solid #303446; padding: 10px 14px; }\n"
     ".ezcp-btn-primary { background-image: none; background-color: #3B82F6; color: #FFFFFF; "
     "  border: 1px solid #2563EB; border-radius: 7px; padding: 6px 12px; font-weight: 600; }\n"
@@ -1640,6 +1641,7 @@ static void build_editor_window(EditorState *es) {
     g_signal_connect(es->window, "key-press-event", G_CALLBACK(on_editor_key_press), es);
 
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(root), "ezcp-root");
     gtk_container_add(GTK_CONTAINER(es->window), root);
 
     // Header toolbar
@@ -1812,6 +1814,267 @@ static void build_editor_window(EditorState *es) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Default Window Icon + Headless 2x Product Screenshot Capture               */
+/* -------------------------------------------------------------------------- */
+
+static void configure_default_icon(void) {
+    gtk_window_set_default_icon_name("ez-color-picker");
+    GtkIconTheme *theme = gtk_icon_theme_get_default();
+    if (!theme || !gtk_icon_theme_has_icon(theme, "ez-color-picker")) {
+        const char *fallback_paths[] = {
+            "assets/prism-picker.svg",
+            "../assets/prism-picker.svg",
+            NULL
+        };
+        for (int i = 0; fallback_paths[i] != NULL; i++) {
+            if (g_file_test(fallback_paths[i], G_FILE_TEST_EXISTS)) {
+                GError *err = NULL;
+                GdkPixbuf *icon = gdk_pixbuf_new_from_file_at_scale(fallback_paths[i], 256, 256, TRUE, &err);
+                if (icon) {
+                    gtk_window_set_default_icon(icon);
+                    g_object_unref(icon);
+                }
+                if (err) g_error_free(err);
+                break;
+            }
+        }
+    }
+}
+
+static void pump_gtk_events(void) {
+    for (int i = 0; i < 4; i++) {
+        while (gtk_events_pending()) {
+            gtk_main_iteration();
+        }
+    }
+}
+
+static int save_widget_png_2x(GtkWidget *window, const char *path) {
+    GtkWidget *child = gtk_bin_get_child(GTK_BIN(window));
+    if (!child) return -1;
+
+    GtkWidget *offscreen = gtk_offscreen_window_new();
+    gtk_widget_set_name(offscreen, gtk_widget_get_name(window));
+    GtkStyleContext *src_ctx = gtk_widget_get_style_context(window);
+    GtkStyleContext *dst_ctx = gtk_widget_get_style_context(offscreen);
+    if (gtk_style_context_has_class(src_ctx, "ezcp-window")) {
+        gtk_style_context_add_class(dst_ctx, "ezcp-window");
+    }
+    if (gtk_style_context_has_class(src_ctx, "ezcp-bar-window")) {
+        gtk_style_context_add_class(dst_ctx, "ezcp-bar-window");
+    }
+
+    g_object_ref(child);
+    gtk_container_remove(GTK_CONTAINER(window), child);
+    gtk_container_add(GTK_CONTAINER(offscreen), child);
+    gtk_widget_show_all(offscreen);
+    pump_gtk_events();
+
+    int w = gtk_widget_get_allocated_width(offscreen);
+    int h = gtk_widget_get_allocated_height(offscreen);
+    if (w < 10) w = 420;
+    if (h < 10) h = 200;
+
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w * 2, h * 2);
+    cairo_surface_set_device_scale(surf, 2.0, 2.0);
+    cairo_t *cr = cairo_create(surf);
+    if (gtk_style_context_has_class(src_ctx, "ezcp-window")) {
+        cairo_set_source_rgb(cr, 0x1C / 255.0, 0x1E / 255.0, 0x26 / 255.0);
+        cairo_paint(cr);
+    } else if (gtk_style_context_has_class(src_ctx, "ezcp-bar-window")) {
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
+        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+        cairo_paint(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    }
+    gtk_widget_draw(child, cr);
+    cairo_destroy(cr);
+
+    cairo_status_t st = cairo_surface_write_to_png(surf, path);
+    cairo_surface_destroy(surf);
+
+    gtk_container_remove(GTK_CONTAINER(offscreen), child);
+    gtk_container_add(GTK_CONTAINER(window), child);
+    g_object_unref(child);
+    gtk_widget_destroy(offscreen);
+
+    return (st == CAIRO_STATUS_SUCCESS) ? 0 : -1;
+}
+
+static GdkPixbuf *make_demo_desktop_pixbuf(int width, int height) {
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+    cairo_t *cr = cairo_create(surf);
+
+    // Subtle dark wallpaper backdrop
+    cairo_pattern_t *bg = cairo_pattern_create_linear(0, 0, width, height);
+    cairo_pattern_add_color_stop_rgb(bg, 0.0, 0.09, 0.11, 0.17);
+    cairo_pattern_add_color_stop_rgb(bg, 0.55, 0.12, 0.10, 0.20);
+    cairo_pattern_add_color_stop_rgb(bg, 1.0, 0.07, 0.14, 0.19);
+    cairo_set_source(cr, bg);
+    cairo_paint(cr);
+    cairo_pattern_destroy(bg);
+
+    // Mock app window card on desktop
+    double wx = 44.0, wy = 36.0, ww = width - 88.0, wh = height - 72.0;
+    draw_rounded_rect(cr, wx, wy, ww, wh, 14.0);
+    cairo_set_source_rgb(cr, 0.13, 0.15, 0.21);
+    cairo_fill_preserve(cr);
+    cairo_set_line_width(cr, 1.5);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.10);
+    cairo_stroke(cr);
+
+    // Mock window title bar
+    cairo_set_source_rgb(cr, 0.16, 0.18, 0.25);
+    draw_rounded_rect(cr, wx, wy, ww, 38.0, 14.0);
+    cairo_fill(cr);
+    cairo_rectangle(cr, wx, wy + 24.0, ww, 14.0);
+    cairo_fill(cr);
+
+    // Traffic light dots
+    const double dot_rgb[3][3] = {{0.94, 0.27, 0.27}, {0.96, 0.62, 0.04}, {0.13, 0.77, 0.37}};
+    for (int i = 0; i < 3; i++) {
+        cairo_set_source_rgb(cr, dot_rgb[i][0], dot_rgb[i][1], dot_rgb[i][2]);
+        cairo_arc(cr, wx + 22.0 + i * 18.0, wy + 19.0, 5.5, 0.0, 6.2831853);
+        cairo_fill(cr);
+    }
+    cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+    cairo_set_font_size(cr, 12.0);
+    cairo_set_source_rgb(cr, 0.72, 0.77, 0.88);
+    cairo_move_to(cr, wx + 86.0, wy + 23.0);
+    cairo_show_text(cr, "Design System Palette");
+
+    // Color swatch tiles for the loupe to sample across
+    const double tiles[6][3] = {
+        {0.23, 0.51, 0.96}, // #3B82F6
+        {0.93, 0.28, 0.60}, // #EC4899
+        {0.06, 0.73, 0.51}, // #10B981
+        {0.96, 0.62, 0.04}, // #F59E0B
+        {0.55, 0.36, 0.96}, // #8B5CF6
+        {0.02, 0.71, 0.83}, // #06B6D4
+    };
+    double pad = 28.0;
+    double gap = 16.0;
+    double tile_w = (ww - pad * 2.0 - gap * 2.0) / 3.0;
+    double tile_h = 112.0;
+    for (int row = 0; row < 2; row++) {
+        for (int col = 0; col < 3; col++) {
+            int idx = row * 3 + col;
+            double tx = wx + pad + col * (tile_w + gap);
+            double ty = wy + 68.0 + row * (tile_h + gap);
+            draw_rounded_rect(cr, tx, ty, tile_w, tile_h, 12.0);
+            cairo_set_source_rgb(cr, tiles[idx][0], tiles[idx][1], tiles[idx][2]);
+            cairo_fill(cr);
+            // Lighter inner diagonal band so the zoomed pixel grid shows crisp edge transitions
+            cairo_save(cr);
+            draw_rounded_rect(cr, tx, ty, tile_w, tile_h, 12.0);
+            cairo_clip(cr);
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
+            cairo_move_to(cr, tx, ty + tile_h * 0.65);
+            cairo_line_to(cr, tx + tile_w, ty + tile_h * 0.18);
+            cairo_line_to(cr, tx + tile_w, ty);
+            cairo_line_to(cr, tx, ty);
+            cairo_close_path(cr);
+            cairo_fill(cr);
+            cairo_restore(cr);
+        }
+    }
+
+    // Bottom accent bar
+    draw_rounded_rect(cr, wx + pad, wy + 324.0, ww - pad * 2.0, 62.0, 12.0);
+    cairo_pattern_t *bar = cairo_pattern_create_linear(wx + pad, 0, wx + ww - pad, 0);
+    cairo_pattern_add_color_stop_rgb(bar, 0.0, 0.23, 0.51, 0.96);
+    cairo_pattern_add_color_stop_rgb(bar, 0.5, 0.55, 0.36, 0.96);
+    cairo_pattern_add_color_stop_rgb(bar, 1.0, 0.93, 0.28, 0.60);
+    cairo_set_source(cr, bar);
+    cairo_fill(cr);
+    cairo_pattern_destroy(bar);
+
+    cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 13.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.92);
+    cairo_move_to(cr, wx + pad + 18.0, wy + 360.0);
+    cairo_show_text(cr, "Scroll to zoom  •  Arrows nudge 1px  •  Click to pick");
+
+    cairo_surface_flush(surf);
+    GdkPixbuf *pix = gdk_pixbuf_get_from_surface(surf, 0, 0, width, height);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surf);
+    return pix;
+}
+
+static int save_loupe_capture_2x(const char *path) {
+    const int width = 800;
+    const int height = 500;
+    GdkPixbuf *demo = make_demo_desktop_pixbuf(width, height);
+    if (!demo) return -1;
+
+    GtkWidget *offscreen = gtk_offscreen_window_new();
+    GtkWidget *area = gtk_drawing_area_new();
+    gtk_widget_set_size_request(area, width, height);
+    gtk_container_add(GTK_CONTAINER(offscreen), area);
+    gtk_widget_show_all(offscreen);
+    pump_gtk_events();
+
+    LoupeState ls = {0};
+    ls.shot = demo;
+    ls.px_width = gdk_pixbuf_get_width(demo);
+    ls.px_height = gdk_pixbuf_get_height(demo);
+    ls.n_channels = gdk_pixbuf_get_n_channels(demo);
+    ls.rowstride = gdk_pixbuf_get_rowstride(demo);
+    ls.pixels = gdk_pixbuf_get_pixels(demo);
+    // Aim right on the crisp diagonal transition inside the pink swatch
+    ls.cursor_x = 398.0;
+    ls.cursor_y = 148.0;
+    ls.grid_radius = 5;
+
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width * 2, height * 2);
+    cairo_surface_set_device_scale(surf, 2.0, 2.0);
+    cairo_t *cr = cairo_create(surf);
+    on_loupe_draw(area, cr, &ls);
+    cairo_destroy(cr);
+
+    cairo_status_t st = cairo_surface_write_to_png(surf, path);
+    cairo_surface_destroy(surf);
+    gtk_widget_destroy(offscreen);
+    g_object_unref(demo);
+    return (st == CAIRO_STATUS_SUCCESS) ? 0 : -1;
+}
+
+static int capture_product_screenshots(EditorState *es, const char *dir) {
+    g_mkdir_with_parents(dir, 0755);
+
+    const uint32_t demo_hist[8] = {
+        0x3B82F6u, 0xEC4899u, 0x10B981u, 0xF59E0Bu,
+        0x8B5CF6u, 0xEF4444u, 0x06B6D4u, 0x1E293Bu
+    };
+    es->history_count = 8;
+    memcpy(es->history, demo_hist, sizeof(demo_hist));
+    es->has_picked_any = TRUE;
+    es->current_rgb = 0x3B82F6u;
+    es->delay_secs = 3;
+
+    editor_set_color(es, es->current_rgb, TRUE);
+    editor_rebuild_history(es);
+    bar_update_dot(es, es->current_rgb);
+    bar_update_delay_button(es);
+    gtk_label_set_text(GTK_LABEL(es->bar_status_label), "Switch to any app, then Pick");
+
+    char *p_editor = g_build_filename(dir, "color-editor.png", NULL);
+    char *p_bar = g_build_filename(dir, "floating-pick-bar.png", NULL);
+    char *p_loupe = g_build_filename(dir, "magnifier-loupe.png", NULL);
+
+    int rc = 0;
+    rc |= save_widget_png_2x(es->window, p_editor);
+    rc |= save_widget_png_2x(es->bar_window, p_bar);
+    rc |= save_loupe_capture_2x(p_loupe);
+
+    g_free(p_editor);
+    g_free(p_bar);
+    g_free(p_loupe);
+    return rc;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Public C Entry Points called by Blood                                      */
 /* -------------------------------------------------------------------------- */
 
@@ -1849,6 +2112,8 @@ int32_t ezcp_native_run(
         return -1;
     }
 
+    configure_default_icon();
+
     EditorState es;
     memset(&es, 0, sizeof(es));
     es.current_rgb = EZCP_DEFAULT_COLOR;
@@ -1865,6 +2130,17 @@ int32_t ezcp_native_run(
 
     build_editor_window(&es);
     build_pick_bar_window(&es);
+
+    const char *capture_dir = g_getenv("EZCP_CAPTURE_DIR");
+    if (capture_dir && capture_dir[0] != '\0') {
+        int cap_rc = capture_product_screenshots(&es, capture_dir);
+        if (es.bar_dot_provider) g_object_unref(es.bar_dot_provider);
+        for (uint32_t i = 0; i < EZCP_SHADE_COUNT; i++) {
+            if (es.shade_providers[i]) g_object_unref(es.shade_providers[i]);
+        }
+        return (cap_rc == 0) ? 0 : -1;
+    }
+
     init_tray_indicator(&es);
     editor_set_color(&es, es.current_rgb, TRUE);
     editor_rebuild_history(&es);
