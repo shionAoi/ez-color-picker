@@ -8,6 +8,8 @@ COMPONENT="${APT_COMPONENT:-main}"
 ARCH="${APT_ARCH:-amd64}"
 REPO_DIR="${APT_REPO_DIR:-${ROOT_DIR}/dist/apt-repo}"
 
+URI="${APT_VERIFY_URL:-file://${REPO_DIR}}"
+
 for f in \
     "${REPO_DIR}/${APP_NAME}.gpg" \
     "${REPO_DIR}/${APP_NAME}.asc" \
@@ -53,7 +55,7 @@ chmod 0755 "${TMP_DIR}"
 
 cat > "${TMP_DIR}/sources.list.d/${APP_NAME}.sources" <<EOF
 Types: deb
-URIs: file://${REPO_DIR}
+URIs: ${URI}
 Suites: ${DIST_NAME}
 Components: ${COMPONENT}
 Architectures: ${ARCH}
@@ -74,7 +76,10 @@ APT_OPTS=(
     -o "APT::Get::List-Cleanup=0"
 )
 
-UPDATE_OUT="$(apt-get "${APT_OPTS[@]}" update 2>&1)"
+UPDATE_OUT="$(apt-get "${APT_OPTS[@]}" update 2>&1)" || {
+    echo "${UPDATE_OUT}" >&2
+    exit 1
+}
 echo "${UPDATE_OUT}"
 if echo "${UPDATE_OUT}" | grep -qE 'NO_PUBKEY|BADSIG|EXPKEYSIG|^(Err:|W:|E:)'; then
     echo "error: apt-get update reported signature or repository warnings/errors" >&2
@@ -84,11 +89,19 @@ fi
 echo "=== apt-cache policy ${APP_NAME} ==="
 POLICY_OUT="$(apt-cache "${APT_OPTS[@]}" policy "${APP_NAME}")"
 echo "${POLICY_OUT}"
-if ! echo "${POLICY_OUT}" | grep -q "file:${REPO_DIR}"; then
-    echo "error: ${APP_NAME} not resolved from local repository" >&2
+if ! grep -Fq "${APT_VERIFY_URL:-file:${REPO_DIR}}" <<< "${POLICY_OUT}"; then
+    echo "error: ${APP_NAME} not resolved from ${URI}" >&2
     exit 1
 fi
 
 echo "=== apt-cache show ${APP_NAME} ==="
 apt-cache "${APT_OPTS[@]}" show "${APP_NAME}"
+if [[ -n "${APT_VERIFY_URL:-}" ]]; then
+    curl -fsS "${URI}/${APP_NAME}.gpg" -o "${TMP_DIR}/published.gpg"
+    cmp "${REPO_DIR}/${APP_NAME}.gpg" "${TMP_DIR}/published.gpg"
+    version=$(dpkg-parsechangelog -l "${ROOT_DIR}/debian/changelog" -S Version)
+    (cd "${TMP_DIR}" && apt-get "${APT_OPTS[@]}" download "${APP_NAME}=${version}")
+    deb="${APP_NAME}_${version}_${ARCH}.deb"
+    cmp "${TMP_DIR}/${deb}" "${REPO_DIR}/pool/${COMPONENT}/e/${APP_NAME}/${deb}"
+fi
 echo "APT repository verification PASSED."

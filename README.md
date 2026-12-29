@@ -4,6 +4,8 @@
   <p>A lightweight Linux desktop color picker inspired by <strong>Windows PowerToys Color Picker</strong>, written in the <strong>Blood</strong> programming language with a native GTK3 UI, Wayland XDG Desktop Portal integration, a non-blocking Floating Pick Bar, a top-bar tray indicator, and a zoomed pixel-grid Magnifier Loupe.</p>
 </div>
 
+[Install with APT](#install-with-apt) · [Other packages](#install--run-packages) · [Build from source](#build-from-source)
+
 ## How It Works
 
 ### 1. Switch freely across apps with the Floating Pick Bar
@@ -59,33 +61,39 @@ ez-color-picker --help       # Show help and exit
 
 ## Install & Run Packages
 
-### Self-Hosted APT Repository (PPA-style Install)
+### Install with APT
 
-Once `dist/apt-repo/` is published to your HTTPS host (for example GitHub Pages, Nginx, Caddy, or S3/R2), users can install and update `ez-color-picker` via `apt` just like a PPA (modern deb822 format for Ubuntu 24.04+ / Debian 12+):
+For **amd64** Ubuntu and Debian desktops, add the signed repository once. You need `curl` and CA certificates. The commands stop before changing APT if the public key is unavailable.
 
 ```sh
+(
+set -e
+key=$(mktemp)
+trap 'rm -f "$key"' EXIT
+curl -fsS https://apt.deztyn.com/ez-color-picker.gpg -o "$key"
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://YOUR_REPO_URL/ez-color-picker.gpg | sudo tee /etc/apt/keyrings/ez-color-picker.gpg >/dev/null
+sudo install -m 0644 "$key" /etc/apt/keyrings/ez-color-picker.gpg
 sudo tee /etc/apt/sources.list.d/ez-color-picker.sources >/dev/null <<'EOF'
 Types: deb
-URIs: https://YOUR_REPO_URL
+URIs: https://apt.deztyn.com
 Suites: stable
 Components: main
 Architectures: amd64
 Signed-By: /etc/apt/keyrings/ez-color-picker.gpg
 EOF
-sudo apt update && sudo apt install ez-color-picker
+sudo apt update
+sudo apt install ez-color-picker
+)
 ```
 
-To generate and verify the signed repository locally (uses `dpkg-scanpackages`, `apt-ftparchive`, and GPG):
+Launch with `ez-color-picker`. Future updates arrive through the usual `sudo apt update && sudo apt upgrade`. To upgrade just this package, run `sudo apt update && sudo apt install --only-upgrade ez-color-picker`.
+
+To uninstall and remove the APT source, run:
 
 ```sh
-# Optional: specify your own GPG key and public HTTPS base URL
-GPG_KEY_ID=<YOUR_KEY_FINGERPRINT> APT_REPO_URL=https://your-host.example/apt make apt-repo
-make verify-apt-repo
+sudo apt remove ez-color-picker
+sudo rm -f /etc/apt/sources.list.d/ez-color-picker.sources /etc/apt/keyrings/ez-color-picker.gpg
 ```
-
-If `GPG_KEY_ID` is omitted, `packaging/build-apt-repo.sh` creates and reuses a local RSA-4096 signing key in `~/.local/share/ez-color-picker-gpg` (outside the repository) and exports only the public keys (`ez-color-picker.gpg` and `ez-color-picker.asc`) into `dist/apt-repo/`.
 
 ### Direct Debian / Ubuntu Package (`.deb`)
 
@@ -127,6 +135,19 @@ make verify-apt-repo # Verify GPG signatures and sandboxed apt-get update
 make package         # Build .deb, .AppImage, and signed APT repository
 make clean           # Remove build/ and dist/
 ```
+
+### Publish the APT repository (maintainers only)
+
+Use a Linux amd64 build machine with the prerequisites above, `gpgv`, Node.js 24 and npm. Build on the oldest distribution you support and test on each target. The binary links to system libraries.
+
+1. Run `make setup-apt` once on the release machine. This runs checks and tests, builds the current Debian version, signs and verifies the repository, opens Cloudflare login, creates the `ez-color-picker-apt` Pages project and uploads only `dist/apt-repo/`. Select the account that owns `deztyn.com`.
+2. In **Workers & Pages → ez-color-picker-apt → Custom domains → Set up a custom domain**, add `apt.deztyn.com`. Confirm the DNS record for `apt` and wait for HTTPS to become active. Leave the apex domain unchanged. Use [Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) because [Pages Git integration](https://developers.cloudflare.com/pages/configuration/git-integration/github-integration/) requires SHA-1 repositories.
+3. Run `make verify-live-apt` from the same checkout. It checks the hosted public key, reads the signed index in an isolated APT environment and compares the downloaded package with the local build.
+4. For each update, increase the version in `debian/changelog`, then run `make publish-apt && make verify-live-apt`. Publishing checks that the local key verifies the previous live release. Only the current version is published.
+
+Back up `~/.local/share/ez-color-picker-gpg` securely. The default local signing key expires after two years. Renew it before expiry and keep the same fingerprint. To use an existing signing identity, export `GPG_KEY_ID` with its full fingerprint before the first release and keep using it. Never commit the private key or upload it to Pages.
+
+For an offline build, run `make verify-apt-repo`. If the Pages project exists but the first upload failed, upload the verified `dist/apt-repo/` folder as a production deployment in the Pages dashboard. No GitHub or Cloudflare secrets are needed in the repository.
 
 ## License
 
