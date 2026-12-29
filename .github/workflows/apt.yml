@@ -1,0 +1,39 @@
+name: Verify APT package
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libgtk-3-dev libx11-dev libdbus-1-dev librsvg2-bin dpkg-dev apt-utils gnupg gpgv xz-utils
+          mkdir "$RUNNER_TEMP/blood"
+          cd "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o blood.tar.gz
+          echo '48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  blood.tar.gz' | sha256sum -c -
+          tar -xzf blood.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Test, build and verify with a disposable signing key
+        run: |
+          make check test verify-apt-repo
+          ./build/ez-color-picker --version
+          repo=$(mktemp -d)
+          cp -r dist/apt-repo/. "$repo/"
+          chmod 755 "$repo"
+          echo "deb [arch=amd64 signed-by=$repo/ez-color-picker.gpg] file:$repo stable main" | sudo tee /etc/apt/sources.list.d/ez-color-picker.list
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y ez-color-picker
+          /usr/bin/ez-color-picker --version

@@ -8,14 +8,18 @@ COMPONENT="${APT_COMPONENT:-main}"
 ARCH="${APT_ARCH:-amd64}"
 DIST_DIR="${ROOT_DIR}/dist"
 REPO_DIR="${APT_REPO_DIR:-${DIST_DIR}/apt-repo}"
-REPO_URL="${APT_REPO_URL:-https://shionaoi.github.io/ez-color-picker}"
+REPO_URL="${APT_REPO_URL:-https://apt.deztyn.com}"
 GPG_KEY_ID="${GPG_KEY_ID:-}"
 APT_GNUPGHOME="${APT_GNUPGHOME:-${HOME}/.local/share/ez-color-picker-gpg}"
 
 shopt -s nullglob
 DEBS=("${DIST_DIR}/${APP_NAME}_"*"_${ARCH}.deb")
 shopt -u nullglob
-if [[ ${#DEBS[@]} -eq 0 ]]; then
+# A release must not pick up stale builds from a developer's dist directory.
+if [[ -n "${APT_DEB:-}" ]]; then
+    DEBS=("$APT_DEB")
+fi
+if [[ ${#DEBS[@]} -eq 0 || ! -f "${DEBS[0]}" ]]; then
     echo "error: no .deb found matching ${DIST_DIR}/${APP_NAME}_*_${ARCH}.deb; run 'make deb' first" >&2
     exit 1
 fi
@@ -126,7 +130,14 @@ EOF
 "${GPG_CMD[@]}" --batch --yes --export "${KEY_FP}" > "${REPO_DIR}/${APP_NAME}.gpg"
 "${GPG_CMD[@]}" --batch --yes --armor --export "${KEY_FP}" > "${REPO_DIR}/${APP_NAME}.asc"
 
-# Minimal landing page for static HTTPS hosting (GitHub Pages, Nginx, Caddy, S3/R2).
+# Cloudflare Pages otherwise returns the home page for missing APT paths.
+printf '%s\n' '<!doctype html><title>404</title>File not found.' > "${REPO_DIR}/404.html"
+cat > "${REPO_DIR}/_headers" <<'HEADERS'
+/dists/*
+  Cache-Control: no-cache, no-transform
+HEADERS
+
+# Minimal landing page for static HTTPS hosting.
 cat > "${REPO_DIR}/index.html" <<EOF
 <!doctype html>
 <html lang="en">
@@ -143,9 +154,14 @@ cat > "${REPO_DIR}/index.html" <<EOF
 <body>
   <h1>EZ Color Picker — APT Repository</h1>
   <p>Suite: <code>${DIST_NAME}</code> &middot; Component: <code>${COMPONENT}</code> &middot; Arch: <code>${ARCH}</code> &middot; Key Fingerprint: <code>${KEY_FP}</code></p>
-  <h2>Install (Ubuntu 24.04+ / Debian 12+)</h2>
-  <pre><code>sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL ${REPO_URL}/${APP_NAME}.gpg | sudo tee /etc/apt/keyrings/${APP_NAME}.gpg &gt;/dev/null
+  <h2>Install (amd64)</h2>
+  <pre><code>(
+set -e
+key=\$(mktemp)
+trap 'rm -f "\$key"' EXIT
+curl -fsS ${REPO_URL}/${APP_NAME}.gpg -o "\$key"
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo install -m 0644 "\$key" /etc/apt/keyrings/${APP_NAME}.gpg
 sudo tee /etc/apt/sources.list.d/${APP_NAME}.sources &gt;/dev/null &lt;&lt;'SOURCES'
 Types: deb
 URIs: ${REPO_URL}
@@ -154,7 +170,9 @@ Components: ${COMPONENT}
 Architectures: ${ARCH}
 Signed-By: /etc/apt/keyrings/${APP_NAME}.gpg
 SOURCES
-sudo apt update &amp;&amp; sudo apt install ${APP_NAME}</code></pre>
+sudo apt update
+sudo apt install ${APP_NAME}
+)</code></pre>
   <p>Public keys: <a href="${APP_NAME}.gpg">${APP_NAME}.gpg</a> &middot; <a href="${APP_NAME}.asc">${APP_NAME}.asc</a></p>
 </body>
 </html>
