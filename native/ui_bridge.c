@@ -1,0 +1,1328 @@
+#include "ui_bridge.h"
+
+#include <cairo.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#include <gdk/gdk.h>
+#include <gdk/gdkkeysyms.h>
+#include <gdk/gdkx.h>
+#include <gio/gio.h>
+#include <glib.h>
+#include <glib/gstdio.h>
+#include <gtk/gtk.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const uint32_t EZCP_DEFAULT_COLOR = 0x1E90FFu;
+
+static const char *EZCP_FORMAT_LABELS[EZCP_FMT_COUNT] = {
+    "HEX", "RGB", "HSL", "HSV", "CMYK", "Float"
+};
+
+static const char *EZCP_APP_CSS =
+    "window.ezcp-window { background-color: #1C1E26; color: #ECEFF4; }\n"
+    ".ezcp-toolbar { background-color: #232632; border-bottom: 1px solid #303446; padding: 10px 14px; }\n"
+    ".ezcp-btn-primary { background-image: none; background-color: #3B82F6; color: #FFFFFF; "
+    "  border: 1px solid #2563EB; border-radius: 7px; padding: 6px 12px; font-weight: 600; }\n"
+    ".ezcp-btn-primary:hover { background-color: #2563EB; }\n"
+    ".ezcp-btn-secondary { background-image: none; background-color: #2E3244; color: #E5E9F0; "
+    "  border: 1px solid #3E445A; border-radius: 7px; padding: 6px 11px; font-weight: 500; }\n"
+    ".ezcp-btn-secondary:hover { background-color: #3B4056; }\n"
+    ".ezcp-toast { background-color: #10B981; color: #062118; border-radius: 999px; "
+    "  padding: 3px 10px; font-size: 11px; font-weight: 700; }\n"
+    ".ezcp-card { background-color: #252836; border: 1px solid #34384A; border-radius: 10px; padding: 10px; }\n"
+    ".ezcp-section-label { color: #8E95B0; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; }\n"
+    ".ezcp-fmt-label { color: #9BA3BF; font-size: 11px; font-weight: 700; min-width: 48px; }\n"
+    ".ezcp-fmt-value { font-family: monospace; font-size: 13px; color: #F1F5F9; }\n"
+    ".ezcp-copy-btn { background-image: none; background-color: #303447; color: #DCE2F0; "
+    "  border: 1px solid #41475E; border-radius: 6px; padding: 3px 9px; font-size: 11px; }\n"
+    ".ezcp-copy-btn:hover { background-color: #3E445C; }\n"
+    ".ezcp-hex-entry { background-color: #1A1C24; color: #F8FAFC; border: 1px solid #3E445A; "
+    "  border-radius: 6px; padding: 5px 8px; font-family: monospace; font-size: 13px; }\n"
+    ".ezcp-hex-entry:focus { border-color: #3B82F6; }\n"
+    ".ezcp-swatch { border: none; border-radius: 0px; padding: 0px; margin: 0px; "
+    "  background-image: none; box-shadow: none; }\n"
+    ".ezcp-swatch-frame { border-radius: 10px; border: 1px solid #34384A; }\n"
+    ".ezcp-history-chip { border: 1px solid #41475E; border-radius: 6px; padding: 0px; "
+    "  min-width: 24px; min-height: 24px; background-image: none; box-shadow: none; }\n"
+    ".ezcp-history-chip:hover { border-color: #FFFFFF; }\n"
+    ".ezcp-slider-label { font-family: monospace; font-size: 12px; font-weight: 700; min-width: 16px; }\n"
+    ".ezcp-slider-val { font-family: monospace; font-size: 12px; color: #CBD5E1; min-width: 28px; }\n"
+    "scale trough { background-color: #171921; border-radius: 4px; min-height: 6px; }\n"
+    "scale.ezcp-r highlight { background-color: #EF4444; border-radius: 4px; }\n"
+    "scale.ezcp-g highlight { background-color: #22C55E; border-radius: 4px; }\n"
+    "scale.ezcp-b highlight { background-color: #3B82F6; border-radius: 4px; }\n"
+    "scale slider { background-color: #F8FAFC; border: 1px solid #334155; border-radius: 999px; "
+    "  min-width: 14px; min-height: 14px; }\n";
+
+static uint32_t rgb_from_doubles(double r, double g, double b) {
+    if (r < 0.0) r = 0.0;
+    if (r > 1.0) r = 1.0;
+    if (g < 0.0) g = 0.0;
+    if (g > 1.0) g = 1.0;
+    if (b < 0.0) b = 0.0;
+    if (b > 1.0) b = 1.0;
+    uint32_t ri = (uint32_t)llround(r * 255.0);
+    uint32_t gi = (uint32_t)llround(g * 255.0);
+    uint32_t bi = (uint32_t)llround(b * 255.0);
+    return (ri << 16) | (gi << 8) | bi;
+}
+
+static void rgb_hex_css(uint32_t packed, char *buf, size_t len) {
+    snprintf(buf, len, "#%06X", packed & 0xFFFFFFu);
+}
+
+static void format_via_blood(uint32_t packed, uint32_t fmt_id, char *buf, size_t len) {
+    if (len == 0) return;
+    buf[0] = '\0';
+    uint32_t written = ezcp_format_color(packed & 0xFFFFFFu, fmt_id, (uint8_t *)buf, len);
+    if (written >= len) {
+        buf[len - 1] = '\0';
+    } else {
+        buf[written] = '\0';
+    }
+}
+
+static gboolean is_wayland_session(void) {
+    const char *session = g_getenv("XDG_SESSION_TYPE");
+    if (session && strcmp(session, "wayland") == 0) {
+        return TRUE;
+    }
+    const char *wayland_display = g_getenv("WAYLAND_DISPLAY");
+    return (wayland_display && wayland_display[0] != '\0');
+}
+
+/* -------------------------------------------------------------------------- */
+/* XDG Desktop Portal (Wayland-native PickColor and Screenshot)               */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    GMainLoop *loop;
+    gboolean got_response;
+    uint32_t response_code;
+    GVariant *results;
+} PortalWait;
+
+static void on_portal_response(
+    GDBusConnection *conn,
+    const gchar *sender_name,
+    const gchar *object_path,
+    const gchar *interface_name,
+    const gchar *signal_name,
+    GVariant *parameters,
+    gpointer user_data
+) {
+    (void)conn;
+    (void)sender_name;
+    (void)object_path;
+    (void)interface_name;
+    (void)signal_name;
+
+    PortalWait *pw = (PortalWait *)user_data;
+    if (pw->got_response) return;
+
+    guint32 code = 2;
+    GVariant *res = NULL;
+    g_variant_get(parameters, "(u@a{sv})", &code, &res);
+    pw->response_code = code;
+    pw->results = res;
+    pw->got_response = TRUE;
+    if (pw->loop && g_main_loop_is_running(pw->loop)) {
+        g_main_loop_quit(pw->loop);
+    }
+}
+
+static gboolean on_portal_timeout(gpointer user_data) {
+    PortalWait *pw = (PortalWait *)user_data;
+    if (pw->loop && g_main_loop_is_running(pw->loop)) {
+        g_main_loop_quit(pw->loop);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static char *sanitize_bus_name(const char *unique_name) {
+    if (!unique_name) return g_strdup("unknown");
+    const char *p = (unique_name[0] == ':') ? unique_name + 1 : unique_name;
+    char *out = g_strdup(p);
+    for (char *c = out; *c != '\0'; c++) {
+        if (*c == '.') *c = '_';
+    }
+    return out;
+}
+
+static uint32_t portal_token_counter(void) {
+    static uint32_t counter = 0;
+    counter += 1;
+    return counter;
+}
+
+static int portal_call_screenshot_iface(
+    const char *method_name,
+    GVariant *options,
+    guint timeout_ms,
+    uint32_t *out_code,
+    GVariant **out_results
+) {
+    GError *err = NULL;
+    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
+    if (!bus) {
+        if (err) g_error_free(err);
+        return -1;
+    }
+
+    const char *unique_name = g_dbus_connection_get_unique_name(bus);
+    char *sender = sanitize_bus_name(unique_name);
+    char *token = g_strdup_printf("ezcp_%u_%u", (unsigned)getpid(), portal_token_counter());
+    char *expected_path = g_strdup_printf("/org/freedesktop/portal/desktop/request/%s/%s", sender, token);
+
+    GVariantBuilder opt_builder;
+    g_variant_builder_init(&opt_builder, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&opt_builder, "{sv}", "handle_token", g_variant_new_string(token));
+    if (options) {
+        GVariantIter iter;
+        const gchar *key = NULL;
+        GVariant *val = NULL;
+        g_variant_iter_init(&iter, options);
+        while (g_variant_iter_next(&iter, "{&sv}", &key, &val)) {
+            if (strcmp(key, "handle_token") != 0) {
+                g_variant_builder_add(&opt_builder, "{sv}", key, val);
+            }
+            g_variant_unref(val);
+        }
+        g_variant_unref(options);
+    }
+
+    PortalWait pw = {0};
+    pw.loop = g_main_loop_new(NULL, FALSE);
+    pw.response_code = 2;
+
+    guint sub_id = g_dbus_connection_signal_subscribe(
+        bus,
+        "org.freedesktop.portal.Desktop",
+        "org.freedesktop.portal.Request",
+        "Response",
+        expected_path,
+        NULL,
+        G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE,
+        on_portal_response,
+        &pw,
+        NULL
+    );
+
+    GVariant *reply = g_dbus_connection_call_sync(
+        bus,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Screenshot",
+        method_name,
+        g_variant_new("(sa{sv})", "", &opt_builder),
+        G_VARIANT_TYPE("(o)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        10000,
+        NULL,
+        &err
+    );
+
+    guint timeout_id = 0;
+    int rc = -1;
+    if (reply) {
+        g_variant_unref(reply);
+        timeout_id = g_timeout_add(timeout_ms, on_portal_timeout, &pw);
+        g_main_loop_run(pw.loop);
+        if (timeout_id != 0) {
+            g_source_remove(timeout_id);
+        }
+        if (pw.got_response) {
+            *out_code = pw.response_code;
+            *out_results = pw.results;
+            pw.results = NULL;
+            rc = 0;
+        }
+    } else if (err) {
+        g_error_free(err);
+    }
+
+    g_dbus_connection_signal_unsubscribe(bus, sub_id);
+    if (pw.results) g_variant_unref(pw.results);
+    g_main_loop_unref(pw.loop);
+    g_free(expected_path);
+    g_free(token);
+    g_free(sender);
+    g_object_unref(bus);
+    return rc;
+}
+
+static int portal_pick_color(uint32_t *out_rgb) {
+    uint32_t code = 2;
+    GVariant *results = NULL;
+    if (portal_call_screenshot_iface("PickColor", NULL, 120000, &code, &results) != 0) {
+        return -1; // Portal unavailable
+    }
+
+    int rc = 1; // Cancelled
+    if (code == 0 && results) {
+        GVariant *color_var = g_variant_lookup_value(results, "color", G_VARIANT_TYPE("(ddd)"));
+        if (color_var) {
+            double r = 0.0, g = 0.0, b = 0.0;
+            g_variant_get(color_var, "(ddd)", &r, &g, &b);
+            *out_rgb = rgb_from_doubles(r, g, b);
+            g_variant_unref(color_var);
+            rc = 0;
+        }
+    }
+    if (results) g_variant_unref(results);
+    return rc;
+}
+
+static GdkPixbuf *capture_screen_x11(void) {
+    GdkDisplay *display = gdk_display_get_default();
+    if (!display || !GDK_IS_X11_DISPLAY(display)) {
+        return NULL;
+    }
+    GdkWindow *root = gdk_get_default_root_window();
+    if (!root) return NULL;
+    int width = gdk_window_get_width(root);
+    int height = gdk_window_get_height(root);
+    if (width <= 0 || height <= 0) return NULL;
+    return gdk_pixbuf_get_from_window(root, 0, 0, width, height);
+}
+
+static GdkPixbuf *capture_screen_portal(void) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        GVariantBuilder opts;
+        g_variant_builder_init(&opts, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&opts, "{sv}", "interactive", g_variant_new_boolean(attempt == 1));
+        GVariant *opt_var = g_variant_builder_end(&opts);
+
+        uint32_t code = 2;
+        GVariant *results = NULL;
+        if (portal_call_screenshot_iface("Screenshot", opt_var, 60000, &code, &results) != 0) {
+            return NULL;
+        }
+        if (code == 0 && results) {
+            const char *uri = NULL;
+            if (g_variant_lookup(results, "uri", "&s", &uri) && uri) {
+                GError *err = NULL;
+                char *filename = g_filename_from_uri(uri, NULL, &err);
+                if (err) g_error_free(err);
+                if (filename) {
+                    GdkPixbuf *pix = gdk_pixbuf_new_from_file(filename, &err);
+                    if (err) g_error_free(err);
+                    // Only delete temporary files created under /tmp or XDG_RUNTIME_DIR.
+                    const char *runtime_dir = g_get_user_runtime_dir();
+                    if (g_str_has_prefix(filename, "/tmp/") ||
+                        (runtime_dir && g_str_has_prefix(filename, runtime_dir))) {
+                        g_unlink(filename);
+                    }
+                    g_free(filename);
+                    g_variant_unref(results);
+                    if (pix) return pix;
+                }
+            }
+            g_variant_unref(results);
+            break;
+        }
+        if (results) g_variant_unref(results);
+        if (attempt == 0 && code == 1) {
+            continue;
+        }
+        break;
+    }
+    return NULL;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Interactive Magnifier Loupe Overlay (PowerToys-style pixel grid)           */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    GtkWidget *window;
+    GtkWidget *area;
+    GdkPixbuf *shot;
+    GMainLoop *loop;
+    int px_width;
+    int px_height;
+    int n_channels;
+    int rowstride;
+    const guchar *pixels;
+    double cursor_x;
+    double cursor_y;
+    int grid_radius; // 3..10 -> 7x7 .. 21x21 zoomed pixels
+    gboolean confirmed;
+    uint32_t picked_rgb;
+} LoupeState;
+
+static uint32_t loupe_sample_pixel(const LoupeState *ls, int x, int y) {
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x >= ls->px_width) x = ls->px_width - 1;
+    if (y >= ls->px_height) y = ls->px_height - 1;
+    const guchar *p = ls->pixels + (size_t)y * (size_t)ls->rowstride + (size_t)x * (size_t)ls->n_channels;
+    return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2];
+}
+
+static void loupe_cursor_to_pixel(const LoupeState *ls, GtkWidget *widget, int *out_x, int *out_y) {
+    int alloc_w = gtk_widget_get_allocated_width(widget);
+    int alloc_h = gtk_widget_get_allocated_height(widget);
+    if (alloc_w <= 0) alloc_w = ls->px_width;
+    if (alloc_h <= 0) alloc_h = ls->px_height;
+    int px = (int)(ls->cursor_x * (double)ls->px_width / (double)alloc_w);
+    int py = (int)(ls->cursor_y * (double)ls->px_height / (double)alloc_h);
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    if (px >= ls->px_width) px = ls->px_width - 1;
+    if (py >= ls->px_height) py = ls->px_height - 1;
+    *out_x = px;
+    *out_y = py;
+}
+
+static void draw_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r) {
+    double pi = 3.14159265358979323846;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -pi / 2.0, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, pi / 2.0);
+    cairo_arc(cr, x + r, y + h - r, r, pi / 2.0, pi);
+    cairo_arc(cr, x + r, y + r, r, pi, 3.0 * pi / 2.0);
+    cairo_close_path(cr);
+}
+
+static gboolean on_loupe_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
+    LoupeState *ls = (LoupeState *)user_data;
+    int alloc_w = gtk_widget_get_allocated_width(widget);
+    int alloc_h = gtk_widget_get_allocated_height(widget);
+    if (alloc_w <= 0 || alloc_h <= 0) return FALSE;
+
+    cairo_save(cr);
+    double sx = (double)alloc_w / (double)ls->px_width;
+    double sy = (double)alloc_h / (double)ls->px_height;
+    cairo_scale(cr, sx, sy);
+    gdk_cairo_set_source_pixbuf(cr, ls->shot, 0, 0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+
+    int cx_px = 0, cy_px = 0;
+    loupe_cursor_to_pixel(ls, widget, &cx_px, &cy_px);
+    uint32_t center_rgb = loupe_sample_pixel(ls, cx_px, cy_px);
+
+    int grid_count = ls->grid_radius * 2 + 1;
+    double loupe_size = 168.0;
+    double cell_size = loupe_size / (double)grid_count;
+    double hud_h = 54.0;
+    double margin = 22.0;
+
+    double lx = ls->cursor_x + margin;
+    double ly = ls->cursor_y + margin;
+    if (lx + loupe_size + 10.0 > alloc_w) {
+        lx = ls->cursor_x - loupe_size - margin;
+    }
+    if (ly + loupe_size + hud_h + 14.0 > alloc_h) {
+        ly = ls->cursor_y - loupe_size - hud_h - margin;
+    }
+    if (lx < 8.0) lx = 8.0;
+    if (ly < 8.0) ly = 8.0;
+
+    // Crosshair at cursor
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.85);
+    cairo_move_to(cr, ls->cursor_x - 10.0, ls->cursor_y);
+    cairo_line_to(cr, ls->cursor_x + 10.0, ls->cursor_y);
+    cairo_move_to(cr, ls->cursor_x, ls->cursor_y - 10.0);
+    cairo_line_to(cr, ls->cursor_x, ls->cursor_y + 10.0);
+    cairo_stroke(cr);
+
+    // Shadow behind loupe card
+    draw_rounded_rect(cr, lx + 3.0, ly + 4.0, loupe_size, loupe_size, 14.0);
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.45);
+    cairo_fill(cr);
+
+    // Clipped zoomed pixel grid
+    cairo_save(cr);
+    draw_rounded_rect(cr, lx, ly, loupe_size, loupe_size, 14.0);
+    cairo_clip(cr);
+
+    for (int gy = -ls->grid_radius; gy <= ls->grid_radius; gy++) {
+        for (int gx = -ls->grid_radius; gx <= ls->grid_radius; gx++) {
+            uint32_t rgb = loupe_sample_pixel(ls, cx_px + gx, cy_px + gy);
+            double r = (double)((rgb >> 16) & 0xFFu) / 255.0;
+            double g = (double)((rgb >> 8) & 0xFFu) / 255.0;
+            double b = (double)(rgb & 0xFFu) / 255.0;
+            double dx = lx + (double)(gx + ls->grid_radius) * cell_size;
+            double dy = ly + (double)(gy + ls->grid_radius) * cell_size;
+            cairo_set_source_rgb(cr, r, g, b);
+            cairo_rectangle(cr, dx, dy, cell_size + 0.5, cell_size + 0.5);
+            cairo_fill(cr);
+        }
+    }
+
+    // Subtle gridlines
+    cairo_set_line_width(cr, 0.6);
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.25);
+    for (int i = 1; i < grid_count; i++) {
+        double p = (double)i * cell_size;
+        cairo_move_to(cr, lx + p, ly);
+        cairo_line_to(cr, lx + p, ly + loupe_size);
+        cairo_move_to(cr, lx, ly + p);
+        cairo_line_to(cr, lx + loupe_size, ly + p);
+    }
+    cairo_stroke(cr);
+
+    // Contrasting center pixel reticle
+    double rx = lx + (double)ls->grid_radius * cell_size;
+    double ry = ly + (double)ls->grid_radius * cell_size;
+    int light = ezcp_is_light(center_rgb);
+    cairo_set_line_width(cr, 2.0);
+    if (light) {
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.92);
+    } else {
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.95);
+    }
+    cairo_rectangle(cr, rx + 1.0, ry + 1.0, cell_size - 2.0, cell_size - 2.0);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+
+    // Outer border around loupe card
+    draw_rounded_rect(cr, lx, ly, loupe_size, loupe_size, 14.0);
+    cairo_set_line_width(cr, 2.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.85);
+    cairo_stroke(cr);
+
+    // Dark HUD pill below loupe showing live HEX + RGB formatted by Blood
+    double hy = ly + loupe_size + 8.0;
+    draw_rounded_rect(cr, lx, hy, loupe_size, hud_h, 10.0);
+    cairo_set_source_rgba(cr, 0.11, 0.12, 0.16, 0.94);
+    cairo_fill_preserve(cr);
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_source_rgba(cr, 0.30, 0.34, 0.46, 0.9);
+    cairo_stroke(cr);
+
+    // Color dot
+    double cr_r = (double)((center_rgb >> 16) & 0xFFu) / 255.0;
+    double cr_g = (double)((center_rgb >> 8) & 0xFFu) / 255.0;
+    double cr_b = (double)(center_rgb & 0xFFu) / 255.0;
+    draw_rounded_rect(cr, lx + 10.0, hy + 13.0, 26.0, 26.0, 6.0);
+    cairo_set_source_rgb(cr, cr_r, cr_g, cr_b);
+    cairo_fill_preserve(cr);
+    cairo_set_line_width(cr, 1.0);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.5);
+    cairo_stroke(cr);
+
+    char hex_buf[32];
+    char rgb_buf[48];
+    format_via_blood(center_rgb, EZCP_FMT_HEX, hex_buf, sizeof(hex_buf));
+    format_via_blood(center_rgb, EZCP_FMT_RGB, rgb_buf, sizeof(rgb_buf));
+
+    cairo_select_font_face(cr, "monospace", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+    cairo_set_font_size(cr, 13.0);
+    cairo_set_source_rgb(cr, 0.96, 0.97, 0.99);
+    cairo_move_to(cr, lx + 44.0, hy + 23.0);
+    cairo_show_text(cr, hex_buf);
+
+    cairo_select_font_face(cr, "monospace", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 10.0);
+    cairo_set_source_rgb(cr, 0.68, 0.72, 0.84);
+    cairo_move_to(cr, lx + 44.0, hy + 40.0);
+    cairo_show_text(cr, rgb_buf);
+
+    return FALSE;
+}
+
+static void loupe_finish(LoupeState *ls, gboolean confirmed) {
+    if (confirmed) {
+        int px = 0, py = 0;
+        loupe_cursor_to_pixel(ls, ls->area, &px, &py);
+        ls->picked_rgb = loupe_sample_pixel(ls, px, py);
+        ls->confirmed = TRUE;
+    } else {
+        ls->confirmed = FALSE;
+    }
+    if (ls->loop && g_main_loop_is_running(ls->loop)) {
+        g_main_loop_quit(ls->loop);
+    }
+}
+
+static gboolean on_loupe_motion(GtkWidget *widget, GdkEventMotion *ev, gpointer user_data) {
+    LoupeState *ls = (LoupeState *)user_data;
+    ls->cursor_x = ev->x;
+    ls->cursor_y = ev->y;
+    gtk_widget_queue_draw(widget);
+    return TRUE;
+}
+
+static gboolean on_loupe_button(GtkWidget *widget, GdkEventButton *ev, gpointer user_data) {
+    (void)widget;
+    LoupeState *ls = (LoupeState *)user_data;
+    ls->cursor_x = ev->x;
+    ls->cursor_y = ev->y;
+    if (ev->button == GDK_BUTTON_PRIMARY) {
+        loupe_finish(ls, TRUE);
+        return TRUE;
+    }
+    if (ev->button == GDK_BUTTON_SECONDARY) {
+        loupe_finish(ls, FALSE);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static gboolean on_loupe_scroll(GtkWidget *widget, GdkEventScroll *ev, gpointer user_data) {
+    LoupeState *ls = (LoupeState *)user_data;
+    if (ev->direction == GDK_SCROLL_UP) {
+        if (ls->grid_radius > 3) ls->grid_radius -= 1;
+    } else if (ev->direction == GDK_SCROLL_DOWN) {
+        if (ls->grid_radius < 10) ls->grid_radius += 1;
+    } else if (ev->direction == GDK_SCROLL_SMOOTH) {
+        if (ev->delta_y < 0 && ls->grid_radius > 3) ls->grid_radius -= 1;
+        if (ev->delta_y > 0 && ls->grid_radius < 10) ls->grid_radius += 1;
+    }
+    gtk_widget_queue_draw(widget);
+    return TRUE;
+}
+
+static gboolean on_loupe_key(GtkWidget *widget, GdkEventKey *ev, gpointer user_data) {
+    LoupeState *ls = (LoupeState *)user_data;
+    switch (ev->keyval) {
+        case GDK_KEY_Escape:
+            loupe_finish(ls, FALSE);
+            return TRUE;
+        case GDK_KEY_Return:
+        case GDK_KEY_KP_Enter:
+        case GDK_KEY_space:
+            loupe_finish(ls, TRUE);
+            return TRUE;
+        case GDK_KEY_Left:
+            ls->cursor_x -= 1.0;
+            gtk_widget_queue_draw(widget);
+            return TRUE;
+        case GDK_KEY_Right:
+            ls->cursor_x += 1.0;
+            gtk_widget_queue_draw(widget);
+            return TRUE;
+        case GDK_KEY_Up:
+            ls->cursor_y -= 1.0;
+            gtk_widget_queue_draw(widget);
+            return TRUE;
+        case GDK_KEY_Down:
+            ls->cursor_y += 1.0;
+            gtk_widget_queue_draw(widget);
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+static gboolean on_loupe_delete(GtkWidget *widget, GdkEvent *ev, gpointer user_data) {
+    (void)widget;
+    (void)ev;
+    LoupeState *ls = (LoupeState *)user_data;
+    loupe_finish(ls, FALSE);
+    return TRUE;
+}
+
+static int loupe_pick_color(uint32_t *out_rgb) {
+    GdkPixbuf *shot = NULL;
+    if (!is_wayland_session()) {
+        shot = capture_screen_x11();
+    }
+    if (!shot) {
+        shot = capture_screen_portal();
+    }
+    if (!shot) {
+        return -1;
+    }
+
+    LoupeState ls = {0};
+    ls.shot = shot;
+    ls.px_width = gdk_pixbuf_get_width(shot);
+    ls.px_height = gdk_pixbuf_get_height(shot);
+    ls.n_channels = gdk_pixbuf_get_n_channels(shot);
+    ls.rowstride = gdk_pixbuf_get_rowstride(shot);
+    ls.pixels = gdk_pixbuf_get_pixels(shot);
+    ls.cursor_x = (double)ls.px_width / 2.0;
+    ls.cursor_y = (double)ls.px_height / 2.0;
+    ls.grid_radius = 5; // 11x11 pixel grid by default
+    ls.loop = g_main_loop_new(NULL, FALSE);
+
+    ls.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(ls.window), "EZ Color Picker Loupe");
+    gtk_window_set_decorated(GTK_WINDOW(ls.window), FALSE);
+    gtk_window_set_keep_above(GTK_WINDOW(ls.window), TRUE);
+    gtk_window_set_skip_taskbar_hint(GTK_WINDOW(ls.window), TRUE);
+    gtk_window_fullscreen(GTK_WINDOW(ls.window));
+    gtk_widget_set_app_paintable(ls.window, TRUE);
+
+    ls.area = gtk_drawing_area_new();
+    gtk_widget_set_can_focus(ls.area, TRUE);
+    gtk_widget_add_events(
+        ls.area,
+        GDK_POINTER_MOTION_MASK | GDK_BUTTON_PRESS_MASK | GDK_SCROLL_MASK |
+            GDK_SMOOTH_SCROLL_MASK | GDK_KEY_PRESS_MASK
+    );
+    gtk_container_add(GTK_CONTAINER(ls.window), ls.area);
+
+    g_signal_connect(ls.area, "draw", G_CALLBACK(on_loupe_draw), &ls);
+    g_signal_connect(ls.area, "motion-notify-event", G_CALLBACK(on_loupe_motion), &ls);
+    g_signal_connect(ls.area, "button-press-event", G_CALLBACK(on_loupe_button), &ls);
+    g_signal_connect(ls.area, "scroll-event", G_CALLBACK(on_loupe_scroll), &ls);
+    g_signal_connect(ls.window, "key-press-event", G_CALLBACK(on_loupe_key), &ls);
+    g_signal_connect(ls.window, "delete-event", G_CALLBACK(on_loupe_delete), &ls);
+
+    gtk_widget_show_all(ls.window);
+    GdkWindow *gdk_win = gtk_widget_get_window(ls.window);
+    if (gdk_win) {
+        GdkDisplay *disp = gdk_window_get_display(gdk_win);
+        GdkCursor *cur = gdk_cursor_new_for_display(disp, GDK_CROSSHAIR);
+        gdk_window_set_cursor(gdk_win, cur);
+        g_object_unref(cur);
+    }
+    gtk_widget_grab_focus(ls.area);
+    g_main_loop_run(ls.loop);
+
+    int rc = ls.confirmed ? 0 : 1;
+    if (ls.confirmed) {
+        *out_rgb = ls.picked_rgb;
+    }
+
+    gtk_widget_destroy(ls.window);
+    g_main_loop_unref(ls.loop);
+    g_object_unref(shot);
+    return rc;
+}
+
+static int pick_color_smart(gboolean force_loupe, uint32_t *out_rgb) {
+    if (force_loupe) {
+        int rc = loupe_pick_color(out_rgb);
+        if (rc >= 0) return rc;
+        return portal_pick_color(out_rgb);
+    }
+    if (is_wayland_session()) {
+        int rc = portal_pick_color(out_rgb);
+        if (rc >= 0) return rc;
+        return loupe_pick_color(out_rgb);
+    }
+    int rc = loupe_pick_color(out_rgb);
+    if (rc >= 0) return rc;
+    return portal_pick_color(out_rgb);
+}
+
+/* -------------------------------------------------------------------------- */
+/* PowerToys-style Color Editor GTK3 Window                                   */
+/* -------------------------------------------------------------------------- */
+
+typedef struct {
+    GtkWidget *window;
+    GtkWidget *toast_label;
+    guint toast_timer_id;
+
+    GtkWidget *shade_buttons[EZCP_SHADE_COUNT];
+    GtkWidget *shade_labels[EZCP_SHADE_COUNT];
+    GtkCssProvider *shade_providers[EZCP_SHADE_COUNT];
+    uint32_t shade_colors[EZCP_SHADE_COUNT];
+
+    GtkWidget *fmt_value_labels[EZCP_FMT_COUNT];
+    char fmt_values[EZCP_FMT_COUNT][96];
+
+    GtkWidget *hex_entry;
+    GtkWidget *scale_r;
+    GtkWidget *scale_g;
+    GtkWidget *scale_b;
+    GtkWidget *val_r;
+    GtkWidget *val_g;
+    GtkWidget *val_b;
+    gboolean updating_controls;
+
+    GtkWidget *history_box;
+    uint32_t history[EZCP_MAX_HISTORY];
+    uint32_t history_count;
+    uint32_t current_rgb;
+} EditorState;
+
+static void editor_push_history(EditorState *es, uint32_t rgb) {
+    rgb &= 0xFFFFFFu;
+    uint32_t next[EZCP_MAX_HISTORY];
+    uint32_t n = 0;
+    next[n++] = rgb;
+    for (uint32_t i = 0; i < es->history_count && n < EZCP_MAX_HISTORY; i++) {
+        if ((es->history[i] & 0xFFFFFFu) != rgb) {
+            next[n++] = es->history[i] & 0xFFFFFFu;
+        }
+    }
+    memcpy(es->history, next, sizeof(next));
+    es->history_count = n;
+}
+
+static gboolean on_toast_clear(gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    gtk_widget_hide(es->toast_label);
+    es->toast_timer_id = 0;
+    return G_SOURCE_REMOVE;
+}
+
+static void editor_show_toast(EditorState *es, const char *msg) {
+    gtk_label_set_text(GTK_LABEL(es->toast_label), msg);
+    gtk_widget_show(es->toast_label);
+    if (es->toast_timer_id != 0) {
+        g_source_remove(es->toast_timer_id);
+    }
+    es->toast_timer_id = g_timeout_add(1600, on_toast_clear, es);
+}
+
+static void editor_copy_text(EditorState *es, const char *text) {
+    GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    gtk_clipboard_set_text(cb, text, -1);
+    gtk_clipboard_store(cb);
+    char toast[128];
+    snprintf(toast, sizeof(toast), "Copied %s", text);
+    editor_show_toast(es, toast);
+}
+
+static void editor_set_color(EditorState *es, uint32_t rgb, gboolean update_entry);
+
+static void on_history_chip_clicked(GtkButton *btn, gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    uint32_t rgb = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(btn), "ezcp-rgb"));
+    editor_set_color(es, rgb, TRUE);
+    char hex_buf[32];
+    format_via_blood(rgb, EZCP_FMT_HEX, hex_buf, sizeof(hex_buf));
+    editor_copy_text(es, hex_buf);
+}
+
+static void editor_rebuild_history(EditorState *es) {
+    GList *children = gtk_container_get_children(GTK_CONTAINER(es->history_box));
+    for (GList *it = children; it != NULL; it = it->next) {
+        gtk_widget_destroy(GTK_WIDGET(it->data));
+    }
+    g_list_free(children);
+
+    if (es->history_count == 0) {
+        GtkWidget *empty = gtk_label_new("Picked colors will appear here.");
+        gtk_widget_set_halign(empty, GTK_ALIGN_START);
+        gtk_style_context_add_class(gtk_widget_get_style_context(empty), "ezcp-section-label");
+        gtk_container_add(GTK_CONTAINER(es->history_box), empty);
+        gtk_widget_show_all(es->history_box);
+        return;
+    }
+
+    for (uint32_t i = 0; i < es->history_count; i++) {
+        uint32_t rgb = es->history[i] & 0xFFFFFFu;
+        GtkWidget *chip = gtk_button_new();
+        gtk_widget_set_size_request(chip, 26, 26);
+        gtk_style_context_add_class(gtk_widget_get_style_context(chip), "ezcp-history-chip");
+
+        char hex[16];
+        rgb_hex_css(rgb, hex, sizeof(hex));
+        gtk_widget_set_tooltip_text(chip, hex);
+
+        char css[128];
+        snprintf(css, sizeof(css), "button { background-color: %s; background-image: none; }", hex);
+        GtkCssProvider *prov = gtk_css_provider_new();
+        gtk_css_provider_load_from_data(prov, css, -1, NULL);
+        gtk_style_context_add_provider(
+            gtk_widget_get_style_context(chip),
+            GTK_STYLE_PROVIDER(prov),
+            GTK_STYLE_PROVIDER_PRIORITY_USER
+        );
+        g_object_unref(prov);
+
+        g_object_set_data(G_OBJECT(chip), "ezcp-rgb", GUINT_TO_POINTER(rgb));
+        g_signal_connect(chip, "clicked", G_CALLBACK(on_history_chip_clicked), es);
+        gtk_flow_box_insert(GTK_FLOW_BOX(es->history_box), chip, -1);
+    }
+    gtk_widget_show_all(es->history_box);
+}
+
+static void editor_set_color(EditorState *es, uint32_t rgb, gboolean update_entry) {
+    rgb &= 0xFFFFFFu;
+    es->current_rgb = rgb;
+
+    // 5-shade strip computed by Blood
+    uint32_t shades[EZCP_SHADE_COUNT] = {rgb, rgb, rgb, rgb, rgb};
+    uint32_t count = ezcp_compute_shades(rgb, shades, EZCP_SHADE_COUNT);
+    if (count > EZCP_SHADE_COUNT) count = EZCP_SHADE_COUNT;
+    for (uint32_t i = 0; i < EZCP_SHADE_COUNT; i++) {
+        uint32_t s = (i < count) ? (shades[i] & 0xFFFFFFu) : rgb;
+        es->shade_colors[i] = s;
+        char hex[16];
+        rgb_hex_css(s, hex, sizeof(hex));
+        int light = ezcp_is_light(s);
+        const char *fg = light ? "#111827" : "#F8FAFC";
+        char css[192];
+        snprintf(
+            css,
+            sizeof(css),
+            "button { background-color: %s; background-image: none; color: %s; "
+            "  border-radius: %s; border: none; }",
+            hex,
+            fg,
+            (i == 0) ? "9px 0 0 9px" : (i == EZCP_SHADE_COUNT - 1) ? "0 9px 9px 0" : "0px"
+        );
+        gtk_css_provider_load_from_data(es->shade_providers[i], css, -1, NULL);
+        gtk_widget_set_tooltip_text(es->shade_buttons[i], hex);
+        if (i == 2) {
+            gtk_label_set_text(GTK_LABEL(es->shade_labels[i]), hex);
+        } else {
+            gtk_label_set_text(GTK_LABEL(es->shade_labels[i]), "");
+        }
+    }
+
+    // All 6 format rows formatted by Blood
+    for (uint32_t f = 0; f < EZCP_FMT_COUNT; f++) {
+        format_via_blood(rgb, f, es->fmt_values[f], sizeof(es->fmt_values[f]));
+        gtk_label_set_text(GTK_LABEL(es->fmt_value_labels[f]), es->fmt_values[f]);
+    }
+
+    es->updating_controls = TRUE;
+    int r = (int)((rgb >> 16) & 0xFFu);
+    int g = (int)((rgb >> 8) & 0xFFu);
+    int b = (int)(rgb & 0xFFu);
+    gtk_range_set_value(GTK_RANGE(es->scale_r), r);
+    gtk_range_set_value(GTK_RANGE(es->scale_g), g);
+    gtk_range_set_value(GTK_RANGE(es->scale_b), b);
+
+    char num_buf[8];
+    snprintf(num_buf, sizeof(num_buf), "%d", r);
+    gtk_label_set_text(GTK_LABEL(es->val_r), num_buf);
+    snprintf(num_buf, sizeof(num_buf), "%d", g);
+    gtk_label_set_text(GTK_LABEL(es->val_g), num_buf);
+    snprintf(num_buf, sizeof(num_buf), "%d", b);
+    gtk_label_set_text(GTK_LABEL(es->val_b), num_buf);
+
+    if (update_entry) {
+        gtk_entry_set_text(GTK_ENTRY(es->hex_entry), es->fmt_values[EZCP_FMT_HEX]);
+    }
+    es->updating_controls = FALSE;
+}
+
+static void on_shade_clicked(GtkButton *btn, gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    uint32_t idx = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(btn), "ezcp-shade-idx"));
+    if (idx < EZCP_SHADE_COUNT) {
+        uint32_t chosen = es->shade_colors[idx];
+        editor_set_color(es, chosen, TRUE);
+        editor_push_history(es, chosen);
+        editor_rebuild_history(es);
+        editor_copy_text(es, es->fmt_values[EZCP_FMT_HEX]);
+    }
+}
+
+static void on_copy_row_clicked(GtkButton *btn, gpointer user_data) {
+    EditorState *es = (EditorState *)user_data;
+    uint32_t fmt_id = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(btn), "ezcp-fmt-id"));
+    if (fmt_id < EZCP_FMT_COUNT) {
+        editor_copy_text(es, es->fmt_values[fmt_id]);
+    }
+}
+
+static void on_rgb_slider_changed(GtkRange *range, gpointer user_data) {
+    (void)range;
+    EditorState *es = (EditorState *)user_data;
+    if (es->updating_controls) return;
+    uint32_t r = (uint32_t)llround(gtk_range_get_value(GTK_RANGE(es->scale_r)));
+    uint32_t g = (uint32_t)llround(gtk_range_get_value(GTK_RANGE(es->scale_g)));
+    uint32_t b = (uint32_t)llround(gtk_range_get_value(GTK_RANGE(es->scale_b)));
+    editor_set_color(es, (r << 16) | (g << 8) | b, TRUE);
+}
+
+static void editor_apply_hex_entry(EditorState *es) {
+    const char *text = gtk_entry_get_text(GTK_ENTRY(es->hex_entry));
+    if (!text) return;
+    uint32_t parsed = 0;
+    if (ezcp_parse_hex((const uint8_t *)text, strlen(text), &parsed) != 0) {
+        editor_set_color(es, parsed, TRUE);
+        editor_push_history(es, parsed);
+        editor_rebuild_history(es);
+        editor_show_toast(es, "Applied HEX");
+    } else {
+        editor_show_toast(es, "Invalid HEX");
+    }
+}
+
+static void on_hex_entry_activate(GtkEntry *entry, gpointer user_data) {
+    (void)entry;
+    editor_apply_hex_entry((EditorState *)user_data);
+}
+
+static void on_hex_apply_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    editor_apply_hex_entry((EditorState *)user_data);
+}
+
+static void editor_trigger_pick(EditorState *es, gboolean force_loupe) {
+    gtk_widget_hide(es->window);
+    while (gtk_events_pending()) {
+        gtk_main_iteration();
+    }
+
+    uint32_t picked = es->current_rgb;
+    int rc = pick_color_smart(force_loupe, &picked);
+
+    gtk_widget_show_all(es->window);
+    gtk_widget_hide(es->toast_label);
+    gtk_window_present(GTK_WINDOW(es->window));
+
+    if (rc == 0) {
+        editor_set_color(es, picked, TRUE);
+        editor_push_history(es, picked);
+        editor_rebuild_history(es);
+        editor_copy_text(es, es->fmt_values[EZCP_FMT_HEX]);
+    } else if (rc < 0) {
+        editor_show_toast(es, "Picker unavailable");
+    }
+}
+
+static void on_pick_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    editor_trigger_pick((EditorState *)user_data, FALSE);
+}
+
+static void on_loupe_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    editor_trigger_pick((EditorState *)user_data, TRUE);
+}
+
+static gboolean on_editor_key_press(GtkWidget *widget, GdkEventKey *ev, gpointer user_data) {
+    (void)widget;
+    EditorState *es = (EditorState *)user_data;
+    gboolean ctrl = (ev->state & GDK_CONTROL_MASK) != 0;
+    GtkWidget *focused = gtk_window_get_focus(GTK_WINDOW(es->window));
+    gboolean in_entry = (focused == es->hex_entry);
+
+    if (ctrl && (ev->keyval == GDK_KEY_p || ev->keyval == GDK_KEY_P)) {
+        editor_trigger_pick(es, FALSE);
+        return TRUE;
+    }
+    if (ctrl && (ev->keyval == GDK_KEY_l || ev->keyval == GDK_KEY_L)) {
+        editor_trigger_pick(es, TRUE);
+        return TRUE;
+    }
+    if (ctrl && (ev->keyval == GDK_KEY_c || ev->keyval == GDK_KEY_C) && !in_entry) {
+        editor_copy_text(es, es->fmt_values[EZCP_FMT_HEX]);
+        return TRUE;
+    }
+    if (!in_entry && ev->keyval == GDK_KEY_space) {
+        editor_trigger_pick(es, FALSE);
+        return TRUE;
+    }
+    if (ev->keyval == GDK_KEY_Escape) {
+        if (in_entry) {
+            gtk_window_set_focus(GTK_WINDOW(es->window), NULL);
+            return TRUE;
+        }
+        gtk_main_quit();
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static GtkWidget *make_slider_row(
+    const char *label_text,
+    const char *css_class,
+    GtkWidget **out_scale,
+    GtkWidget **out_val,
+    EditorState *es
+) {
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *lbl = gtk_label_new(label_text);
+    gtk_style_context_add_class(gtk_widget_get_style_context(lbl), "ezcp-slider-label");
+
+    GtkWidget *scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 255.0, 1.0);
+    gtk_scale_set_draw_value(GTK_SCALE(scale), FALSE);
+    gtk_widget_set_hexpand(scale, TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(scale), css_class);
+    g_signal_connect(scale, "value-changed", G_CALLBACK(on_rgb_slider_changed), es);
+
+    GtkWidget *val = gtk_label_new("0");
+    gtk_label_set_xalign(GTK_LABEL(val), 1.0f);
+    gtk_style_context_add_class(gtk_widget_get_style_context(val), "ezcp-slider-val");
+
+    gtk_box_pack_start(GTK_BOX(row), lbl, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(row), scale, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(row), val, FALSE, FALSE, 0);
+
+    *out_scale = scale;
+    *out_val = val;
+    return row;
+}
+
+static void build_editor_window(EditorState *es) {
+    GtkCssProvider *app_css = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(app_css, EZCP_APP_CSS, -1, NULL);
+    GdkScreen *screen = gdk_screen_get_default();
+    if (screen) {
+        gtk_style_context_add_provider_for_screen(
+            screen,
+            GTK_STYLE_PROVIDER(app_css),
+            GTK_STYLE_PROVIDER_PRIORITY_APPLICATION
+        );
+    }
+    g_object_unref(app_css);
+
+    es->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(es->window), "EZ Color Picker");
+    gtk_window_set_default_size(GTK_WINDOW(es->window), 420, -1);
+    gtk_window_set_resizable(GTK_WINDOW(es->window), FALSE);
+    gtk_window_set_position(GTK_WINDOW(es->window), GTK_WIN_POS_CENTER);
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->window), "ezcp-window");
+    g_signal_connect(es->window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    g_signal_connect(es->window, "key-press-event", G_CALLBACK(on_editor_key_press), es);
+
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(es->window), root);
+
+    // Header toolbar
+    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_style_context_add_class(gtk_widget_get_style_context(toolbar), "ezcp-toolbar");
+
+    GtkWidget *pick_btn = gtk_button_new_with_label("Pick Color");
+    gtk_style_context_add_class(gtk_widget_get_style_context(pick_btn), "ezcp-btn-primary");
+    gtk_widget_set_tooltip_text(pick_btn, "Pick a desktop color (Ctrl+P / Space)");
+    g_signal_connect(pick_btn, "clicked", G_CALLBACK(on_pick_clicked), es);
+
+    GtkWidget *loupe_btn = gtk_button_new_with_label("Loupe");
+    gtk_style_context_add_class(gtk_widget_get_style_context(loupe_btn), "ezcp-btn-secondary");
+    gtk_widget_set_tooltip_text(loupe_btn, "Open zoomed pixel magnifier (Ctrl+L)");
+    g_signal_connect(loupe_btn, "clicked", G_CALLBACK(on_loupe_clicked), es);
+
+    es->toast_label = gtk_label_new("");
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->toast_label), "ezcp-toast");
+    gtk_widget_set_no_show_all(es->toast_label, TRUE);
+
+    gtk_box_pack_start(GTK_BOX(toolbar), pick_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(toolbar), loupe_btn, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(toolbar), es->toast_label, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(root), toolbar, FALSE, FALSE, 0);
+
+    // Main body
+    GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_container_set_border_width(GTK_CONTAINER(body), 14);
+    gtk_box_pack_start(GTK_BOX(root), body, TRUE, TRUE, 0);
+
+    // 5-shade swatch bar (Windows PowerToys style)
+    GtkWidget *swatch_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(swatch_box), "ezcp-swatch-frame");
+    gtk_widget_set_size_request(swatch_box, -1, 76);
+
+    for (uint32_t i = 0; i < EZCP_SHADE_COUNT; i++) {
+        GtkWidget *btn = gtk_button_new();
+        gtk_style_context_add_class(gtk_widget_get_style_context(btn), "ezcp-swatch");
+        gtk_widget_set_hexpand(btn, TRUE);
+        int width_req = (i == 2) ? 132 : 62;
+        gtk_widget_set_size_request(btn, width_req, 76);
+
+        GtkWidget *lbl = gtk_label_new("");
+        if (i == 2) {
+            PangoAttrList *attrs = pango_attr_list_new();
+            pango_attr_list_insert(attrs, pango_attr_weight_new(PANGO_WEIGHT_BOLD));
+            pango_attr_list_insert(attrs, pango_attr_family_new("monospace"));
+            gtk_label_set_attributes(GTK_LABEL(lbl), attrs);
+            pango_attr_list_unref(attrs);
+        }
+        gtk_container_add(GTK_CONTAINER(btn), lbl);
+
+        GtkCssProvider *prov = gtk_css_provider_new();
+        gtk_style_context_add_provider(
+            gtk_widget_get_style_context(btn),
+            GTK_STYLE_PROVIDER(prov),
+            GTK_STYLE_PROVIDER_PRIORITY_USER
+        );
+
+        g_object_set_data(G_OBJECT(btn), "ezcp-shade-idx", GUINT_TO_POINTER(i));
+        g_signal_connect(btn, "clicked", G_CALLBACK(on_shade_clicked), es);
+
+        es->shade_buttons[i] = btn;
+        es->shade_labels[i] = lbl;
+        es->shade_providers[i] = prov;
+        gtk_box_pack_start(GTK_BOX(swatch_box), btn, (i == 2), TRUE, 0);
+    }
+    gtk_box_pack_start(GTK_BOX(body), swatch_box, FALSE, FALSE, 0);
+
+    // Format rows card
+    GtkWidget *fmt_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_style_context_add_class(gtk_widget_get_style_context(fmt_card), "ezcp-card");
+
+    for (uint32_t f = 0; f < EZCP_FMT_COUNT; f++) {
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget *lbl = gtk_label_new(EZCP_FORMAT_LABELS[f]);
+        gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+        gtk_style_context_add_class(gtk_widget_get_style_context(lbl), "ezcp-fmt-label");
+
+        GtkWidget *val = gtk_label_new("");
+        gtk_label_set_xalign(GTK_LABEL(val), 0.0f);
+        gtk_label_set_selectable(GTK_LABEL(val), TRUE);
+        gtk_widget_set_hexpand(val, TRUE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(val), "ezcp-fmt-value");
+
+        GtkWidget *copy_btn = gtk_button_new_with_label("Copy");
+        gtk_style_context_add_class(gtk_widget_get_style_context(copy_btn), "ezcp-copy-btn");
+        g_object_set_data(G_OBJECT(copy_btn), "ezcp-fmt-id", GUINT_TO_POINTER(f));
+        g_signal_connect(copy_btn, "clicked", G_CALLBACK(on_copy_row_clicked), es);
+
+        gtk_box_pack_start(GTK_BOX(row), lbl, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(row), val, TRUE, TRUE, 0);
+        gtk_box_pack_start(GTK_BOX(row), copy_btn, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(fmt_card), row, FALSE, FALSE, 0);
+        es->fmt_value_labels[f] = val;
+    }
+    gtk_box_pack_start(GTK_BOX(body), fmt_card, FALSE, FALSE, 0);
+
+    // Fine-tune card (HEX input + RGB sliders)
+    GtkWidget *tune_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tune_card), "ezcp-card");
+
+    GtkWidget *tune_title = gtk_label_new("FINE-TUNE");
+    gtk_widget_set_halign(tune_title, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(tune_title), "ezcp-section-label");
+    gtk_box_pack_start(GTK_BOX(tune_card), tune_title, FALSE, FALSE, 0);
+
+    GtkWidget *hex_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    es->hex_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(es->hex_entry), "#1E90FF");
+    gtk_widget_set_hexpand(es->hex_entry, TRUE);
+    gtk_style_context_add_class(gtk_widget_get_style_context(es->hex_entry), "ezcp-hex-entry");
+    g_signal_connect(es->hex_entry, "activate", G_CALLBACK(on_hex_entry_activate), es);
+
+    GtkWidget *apply_btn = gtk_button_new_with_label("Apply");
+    gtk_style_context_add_class(gtk_widget_get_style_context(apply_btn), "ezcp-copy-btn");
+    g_signal_connect(apply_btn, "clicked", G_CALLBACK(on_hex_apply_clicked), es);
+
+    gtk_box_pack_start(GTK_BOX(hex_row), es->hex_entry, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(hex_row), apply_btn, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(tune_card), hex_row, FALSE, FALSE, 0);
+
+    gtk_box_pack_start(
+        GTK_BOX(tune_card),
+        make_slider_row("R", "ezcp-r", &es->scale_r, &es->val_r, es),
+        FALSE,
+        FALSE,
+        0
+    );
+    gtk_box_pack_start(
+        GTK_BOX(tune_card),
+        make_slider_row("G", "ezcp-g", &es->scale_g, &es->val_g, es),
+        FALSE,
+        FALSE,
+        0
+    );
+    gtk_box_pack_start(
+        GTK_BOX(tune_card),
+        make_slider_row("B", "ezcp-b", &es->scale_b, &es->val_b, es),
+        FALSE,
+        FALSE,
+        0
+    );
+    gtk_box_pack_start(GTK_BOX(body), tune_card, FALSE, FALSE, 0);
+
+    // Recent colors history strip
+    GtkWidget *hist_card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_style_context_add_class(gtk_widget_get_style_context(hist_card), "ezcp-card");
+
+    GtkWidget *hist_title = gtk_label_new("RECENT COLORS");
+    gtk_widget_set_halign(hist_title, GTK_ALIGN_START);
+    gtk_style_context_add_class(gtk_widget_get_style_context(hist_title), "ezcp-section-label");
+    gtk_box_pack_start(GTK_BOX(hist_card), hist_title, FALSE, FALSE, 0);
+
+    es->history_box = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(es->history_box), GTK_SELECTION_NONE);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(es->history_box), 8);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(es->history_box), 8);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(es->history_box), 6);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(es->history_box), 6);
+    gtk_box_pack_start(GTK_BOX(hist_card), es->history_box, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(body), hist_card, FALSE, FALSE, 0);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Public C Entry Points called by Blood                                      */
+/* -------------------------------------------------------------------------- */
+
+int32_t ezcp_native_pick_once(int32_t use_loupe, uint32_t *out_rgb) {
+    if (!out_rgb) return -1;
+    int argc = 0;
+    char **argv = NULL;
+    if (!gtk_init_check(&argc, &argv)) {
+        // Wayland portal pick can still run without a GTK display when not forcing loupe.
+        if (!use_loupe && portal_pick_color(out_rgb) == 0) {
+            return 0;
+        }
+        return -1;
+    }
+    return pick_color_smart(use_loupe != 0, out_rgb);
+}
+
+int32_t ezcp_native_run(
+    int32_t start_mode,
+    const uint32_t *init_ptr,
+    size_t init_len,
+    uint32_t *out_ptr,
+    size_t out_len,
+    uint32_t *out_count
+) {
+    int argc = 0;
+    char **argv = NULL;
+    if (!gtk_init_check(&argc, &argv)) {
+        fprintf(stderr, "ez-color-picker: failed to initialize GTK display\n");
+        return -1;
+    }
+
+    EditorState es;
+    memset(&es, 0, sizeof(es));
+    es.current_rgb = EZCP_DEFAULT_COLOR;
+
+    if (init_ptr && init_len > 0) {
+        size_t copy_n = init_len < EZCP_MAX_HISTORY ? init_len : EZCP_MAX_HISTORY;
+        for (size_t i = 0; i < copy_n; i++) {
+            es.history[i] = init_ptr[i] & 0xFFFFFFu;
+        }
+        es.history_count = (uint32_t)copy_n;
+        es.current_rgb = es.history[0];
+    }
+
+    gboolean picked_on_start = FALSE;
+    if (start_mode == EZCP_MODE_PICK_AND_EDIT || start_mode == EZCP_MODE_LOUPE) {
+        uint32_t picked = es.current_rgb;
+        int rc = pick_color_smart(start_mode == EZCP_MODE_LOUPE, &picked);
+        if (rc == 0) {
+            es.current_rgb = picked;
+            editor_push_history(&es, picked);
+            picked_on_start = TRUE;
+        } else if (rc == 1) {
+            // User cancelled initial pick: exit cleanly like Windows PowerToys Color Picker.
+            if (out_ptr && out_count) {
+                size_t n = es.history_count < out_len ? es.history_count : out_len;
+                for (size_t i = 0; i < n; i++) out_ptr[i] = es.history[i];
+                *out_count = (uint32_t)n;
+            }
+            return 0;
+        }
+    }
+
+    build_editor_window(&es);
+    editor_set_color(&es, es.current_rgb, TRUE);
+    editor_rebuild_history(&es);
+
+    gtk_widget_show_all(es.window);
+    gtk_widget_hide(es.toast_label);
+    if (picked_on_start) {
+        editor_copy_text(&es, es.fmt_values[EZCP_FMT_HEX]);
+    }
+
+    gtk_main();
+
+    if (es.toast_timer_id != 0) {
+        g_source_remove(es.toast_timer_id);
+        es.toast_timer_id = 0;
+    }
+    for (uint32_t i = 0; i < EZCP_SHADE_COUNT; i++) {
+        if (es.shade_providers[i]) {
+            g_object_unref(es.shade_providers[i]);
+            es.shade_providers[i] = NULL;
+        }
+    }
+
+    if (out_ptr && out_count) {
+        size_t n = es.history_count < out_len ? es.history_count : out_len;
+        for (size_t i = 0; i < n; i++) out_ptr[i] = es.history[i];
+        *out_count = (uint32_t)n;
+    }
+    return 0;
+}

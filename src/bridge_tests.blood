@@ -1,0 +1,48 @@
+namespace ez_color_picker.bridge
+
+test "ezcp_format_color writes all six formats with NUL terminator" {
+    let buf = Vec.filled<u8>(64, 0)
+    let n0 = ezcp_format_color(0x1E90FFu32, 0, mut buf.items.slice_mut(0, 64))
+    assert n0 == 7
+    assert std.text.from_utf8_slice(buf.view_of()[0..7])? == "#1E90FF"
+    assert buf[7] == 0
+
+    let n1 = ezcp_format_color(0x1E90FFu32, 1, mut buf.items.slice_mut(0, 64))
+    assert std.text.from_utf8_slice(buf.view_of()[0..n1.to_u64()])? == "rgb(30, 144, 255)"
+
+    let n2 = ezcp_format_color(0x1E90FFu32, 2, mut buf.items.slice_mut(0, 64))
+    assert std.text.from_utf8_slice(buf.view_of()[0..n2.to_u64()])? == "hsl(210, 100%, 56%)"
+
+    let n3 = ezcp_format_color(0x1E90FFu32, 3, mut buf.items.slice_mut(0, 64))
+    assert std.text.from_utf8_slice(buf.view_of()[0..n3.to_u64()])? == "hsv(210, 88%, 100%)"
+
+    let n4 = ezcp_format_color(0x1E90FFu32, 4, mut buf.items.slice_mut(0, 64))
+    assert std.text.from_utf8_slice(buf.view_of()[0..n4.to_u64()])? == "cmyk(88%, 44%, 0%, 0%)"
+
+    let n5 = ezcp_format_color(0x1E90FFu32, 5, mut buf.items.slice_mut(0, 64))
+    assert std.text.from_utf8_slice(buf.view_of()[0..n5.to_u64()])? == "0.118, 0.565, 1.000"
+}
+
+test "ezcp_compute_shades returns 5 shades centered on input" {
+    let out = Vec.filled<u32>(5, 0)
+    let count = ezcp_compute_shades(0x1E90FFu32, mut out.items.slice_mut(0, 5))
+    assert count == 5
+    assert out[2] == 0x1E90FFu32
+    assert out[0] != out[2]
+    assert out[4] != out[2]
+}
+
+test "ezcp_is_light matches luminance polarity" {
+    assert ezcp_is_light(0x000000u32) == 0
+    assert ezcp_is_light(0xFFFFFFu32) == 1
+}
+
+test "ezcp_parse_hex parses valid bytes and rejects invalid bytes" {
+    let out: u32 = 0
+    let ok = ezcp_parse_hex(std.bytes.of_str("#0f8").view_of(), mut out)
+    assert ok == 1
+    assert out == 0x00FF88u32
+
+    let bad = ezcp_parse_hex(std.bytes.of_str("xyz").view_of(), mut out)
+    assert bad == 0
+}
