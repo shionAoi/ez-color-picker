@@ -4,7 +4,7 @@ BUILD_DIR := build
 DIST_DIR := dist
 BIN := $(BUILD_DIR)/$(APP_NAME)
 
-.PHONY: all check test build screenshots deb appimage package clean
+.PHONY: all check test build screenshots deb appimage apt-repo verify-apt-repo package clean
 
 all: build
 
@@ -28,7 +28,13 @@ deb: build
 appimage: build
 	bash packaging/build-appimage.sh
 
-package: deb appimage
+apt-repo: deb
+	bash packaging/build-apt-repo.sh
+
+verify-apt-repo: apt-repo
+	bash packaging/verify-apt-repo.sh
+
+package: deb appimage apt-repo
 
 clean:
 	rm -rf $(BUILD_DIR) $(DIST_DIR)

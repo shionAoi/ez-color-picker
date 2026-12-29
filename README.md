@@ -59,10 +59,38 @@ ez-color-picker --help       # Show help and exit
 
 ## Install & Run Packages
 
-### Debian / Ubuntu (`.deb`)
+### Self-Hosted APT Repository (PPA-style Install)
+
+Once `dist/apt-repo/` is published to your HTTPS host (for example GitHub Pages, Nginx, Caddy, or S3/R2), users can install and update `ez-color-picker` via `apt` just like a PPA (modern deb822 format for Ubuntu 24.04+ / Debian 12+):
 
 ```sh
-sudo apt install ./dist/ez-color-picker_0.1.0_amd64.deb
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://YOUR_REPO_URL/ez-color-picker.gpg | sudo tee /etc/apt/keyrings/ez-color-picker.gpg >/dev/null
+sudo tee /etc/apt/sources.list.d/ez-color-picker.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://YOUR_REPO_URL
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/ez-color-picker.gpg
+EOF
+sudo apt update && sudo apt install ez-color-picker
+```
+
+To generate and verify the signed repository locally (uses `dpkg-scanpackages`, `apt-ftparchive`, and GPG):
+
+```sh
+# Optional: specify your own GPG key and public HTTPS base URL
+GPG_KEY_ID=<YOUR_KEY_FINGERPRINT> APT_REPO_URL=https://your-host.example/apt make apt-repo
+make verify-apt-repo
+```
+
+If `GPG_KEY_ID` is omitted, `packaging/build-apt-repo.sh` creates and reuses a local RSA-4096 signing key in `~/.local/share/ez-color-picker-gpg` (outside the repository) and exports only the public keys (`ez-color-picker.gpg` and `ez-color-picker.asc`) into `dist/apt-repo/`.
+
+### Direct Debian / Ubuntu Package (`.deb`)
+
+```sh
+sudo apt install ./dist/ez-color-picker_0.1.0-1_amd64.deb
 ez-color-picker
 ```
 
@@ -83,19 +111,21 @@ chmod +x ./dist/ez-color-picker-0.1.0-x86_64.AppImage
 - Clang 16+
 - GTK3, GLib, Cairo, GdkPixbuf, GIO, and X11 development packages (`libgtk-3-dev libx11-dev libdbus-1-dev`)
 - Optional runtime for GNOME/Ubuntu top-bar tray icon: `libayatana-appindicator3-1` (already installed on Ubuntu Desktop)
-- For packaging: `dpkg-deb`, `desktop-file-validate`, `python3-gi` (or `librsvg2-bin` / `imagemagick`), and `curl` (downloads `appimagetool` into `~/.cache/ez-color-picker-build`)
+- For packaging: `dpkg-dev`, `apt-utils`, `gnupg`, `xz-utils`, `desktop-file-validate`, `python3-gi` (or `librsvg2-bin` / `imagemagick`), and `curl` (downloads `appimagetool` into `~/.cache/ez-color-picker-build`)
 
 ### Commands
 
 ```sh
-make check        # Type- and effect-check Blood code
-make test         # Run Blood unit tests
-make build        # Compile build/ez-color-picker
-make screenshots  # Regenerate docs/screenshots/*.png at 2x scale
-make deb          # Build dist/ez-color-picker_0.1.0_amd64.deb
-make appimage     # Build dist/ez-color-picker-0.1.0-x86_64.AppImage
-make package      # Build both .deb and .AppImage
-make clean        # Remove build/ and dist/
+make check           # Type- and effect-check Blood code
+make test            # Run Blood unit tests
+make build           # Compile build/ez-color-picker
+make screenshots     # Regenerate docs/screenshots/*.png at 2x scale
+make deb             # Build dist/ez-color-picker_0.1.0-1_amd64.deb
+make appimage        # Build dist/ez-color-picker-0.1.0-x86_64.AppImage
+make apt-repo        # Build signed self-hosted APT repo in dist/apt-repo/
+make verify-apt-repo # Verify GPG signatures and sandboxed apt-get update
+make package         # Build .deb, .AppImage, and signed APT repository
+make clean           # Remove build/ and dist/
 ```
 
 ## License
